@@ -1,0 +1,211 @@
+import CoreGraphics
+import Foundation
+import Testing
+import SnifferCore
+
+/// Nested literal describing a tree for tests.
+private indirect enum T {
+    case file(String, Int64)
+    case dir(String, [T])
+
+    func build() -> FileNode {
+        switch self {
+        case let .file(name, size):
+            return FileNode(name: name, isDirectory: false, size: size)
+        case let .dir(name, children):
+            let node = FileNode(name: name, isDirectory: true)
+            for child in children { node.addChild(child.build()) }
+            return node
+        }
+    }
+}
+
+private func flatOptions() -> TreemapOptions {
+    var options = TreemapOptions()
+    options.headerHeight = 0
+    options.padding = 0
+    options.minChildSide = 0
+    return options
+}
+
+private func contentRect(of cell: TreemapCell, _ options: TreemapOptions) -> CGRect {
+    CGRect(x: cell.rect.minX + options.padding,
+           y: cell.rect.minY + options.headerHeight + options.padding,
+           width: cell.rect.width - 2 * options.padding,
+           height: cell.rect.height - options.headerHeight - 2 * options.padding)
+}
+
+private func isFinite(_ r: CGRect) -> Bool {
+    r.minX.isFinite && r.minY.isFinite && r.width.isFinite && r.height.isFinite
+        && r.width >= 0 && r.height >= 0
+}
+
+private func cell(named name: String, in cells: [TreemapCell]) -> TreemapCell? {
+    cells.first { $0.node.name == name }
+}
+
+/// A mixed tree: nested directories of varied sizes.
+private func sampleTree() -> FileNode {
+    T.dir("/root", [
+        .dir("big", [
+            .file("b1", 5_000), .file("b2", 3_000), .file("b3", 1_000),
+            .dir("bsub", [.file("bs1", 2_000), .file("bs2", 1_500), .file("bs3", 500)]),
+        ]),
+        .dir("mid", [.file("m1", 2_000), .file("m2", 2_000), .file("m3", 1_000)]),
+        .file("f1", 4_000), .file("f2", 1_200), .file("f3", 300), .file("f4", 7),
+    ]).build()
+}
+
+@Suite struct TreemapLayoutTests {
+    let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+
+    @Test func rootFillsRect() throws {
+        let root = sampleTree()
+        let cells = TreemapLayout.layout(root: root, in: frame)
+        let first = try #require(cells.first)
+        #expect(first.node === root)
+        #expect(first.rect == CGRect(x: 0, y: 0, width: 800, height: 600))
+        #expect(first.depth == 0)
+        #expect(first.showsChildren)
+    }
+
+    @Test func childrenStayInsideParentContent() {
+        let options = TreemapOptions()
+        let cells = TreemapLayout.layout(root: sampleTree(), in: frame, options: options)
+        let byNode = Dictionary(cells.map { (ObjectIdentifier($0.node), $0) }, uniquingKeysWith: { a, _ in a })
+        var checked = 0
+        for cell in cells {
+            guard let parent = cell.node.parent, let parentCell = byNode[ObjectIdentifier(parent)] else { continue }
+            #expect(parentCell.showsChildren)
+            #expect(cell.depth == parentCell.depth + 1)
+            #expect(contentRect(of: parentCell, options).insetBy(dx: -0.01, dy: -0.01).contains(cell.rect),
+                    "\(cell.node.name) \(cell.rect) escapes \(parentCell.node.name)")
+            checked += 1
+        }
+        #expect(checked == cells.count - 1)
+        #expect(checked >= 10)
+    }
+
+    @Test func siblingsDoNotOverlap() {
+        let cells = TreemapLayout.layout(root: sampleTree(), in: frame)
+        for i in cells.indices {
+            for j in cells.indices where j > i && cells[i].node.parent === cells[j].node.parent {
+                let overlap = cells[i].rect.intersection(cells[j].rect)
+                let area = overlap.isNull ? 0 : overlap.width * overlap.height
+                #expect(area < 0.01, "\(cells[i].node.name) overlaps \(cells[j].node.name)")
+            }
+        }
+    }
+
+    @Test func areasAreProportional() throws {
+        let root = T.dir("/r", [.file("a", 600), .file("b", 300), .file("c", 100)]).build()
+        let cells = TreemapLayout.layout(root: root, in: CGRect(x: 0, y: 0, width: 1000, height: 100),
+                                         options: flatOptions())
+        #expect(cells.count == 4)
+        for (name, expected) in [("a", 60_000.0), ("b", 30_000.0), ("c", 10_000.0)] {
+            let r = try #require(cell(named: name, in: cells)).rect
+            #expect(abs(Double(r.width * r.height) - expected) <= 1, "\(name): \(r)")
+        }
+    }
+
+    @Test func aspectRatiosAreReasonable() {
+        let root = T.dir("/r", (0..<20).map { .file("f\($0)", 100) }).build()
+        let cells = TreemapLayout.layout(root: root, in: frame, options: flatOptions())
+        #expect(cells.count == 21)
+        for cell in cells.dropFirst() {
+            let r = cell.rect
+            #expect(max(r.width / r.height, r.height / r.width) < 3, "\(cell.node.name): \(r)")
+        }
+    }
+
+    @Test func smallDirectoryIsLeaf() throws {
+        // "small" gets ~1% of a 400x300 area: well under 28pt on at least one side.
+        let root = T.dir("/r", [
+            .file("huge", 99_000),
+            .dir("small", [.file("s1", 500), .file("s2", 500)]),
+        ]).build()
+        let cells = TreemapLayout.layout(root: root, in: CGRect(x: 0, y: 0, width: 400, height: 300))
+        let small = try #require(cell(named: "small", in: cells))
+        #expect(min(small.rect.width, small.rect.height) < TreemapOptions().minSideForChildren)
+        #expect(small.showsChildren == false)
+        #expect(cell(named: "s1", in: cells) == nil)
+        #expect(cell(named: "s2", in: cells) == nil)
+    }
+
+    @Test func parentBeforeChildren() throws {
+        let cells = TreemapLayout.layout(root: sampleTree(), in: frame)
+        var index: [ObjectIdentifier: Int] = [:]
+        for (i, cell) in cells.enumerated() { index[ObjectIdentifier(cell.node)] = i }
+        for (i, cell) in cells.enumerated() {
+            guard let parent = cell.node.parent else { continue }
+            let parentIndex = try #require(index[ObjectIdentifier(parent)])
+            #expect(i > parentIndex)
+        }
+    }
+
+    @Test func degenerateInputs() {
+        // (a) Zero-size root with zero-size files: only the root.
+        let a = T.dir("/a", [.file("x", 0), .file("y", 0), .file("z", 0)]).build()
+        let cellsA = TreemapLayout.layout(root: a, in: frame)
+        #expect(cellsA.count == 1)
+        #expect(cellsA.first?.node === a)
+        #expect(cellsA.allSatisfy { isFinite($0.rect) })
+
+        // (b) An empty directory next to a 10-byte file.
+        let b = T.dir("/b", [.dir("empty", []), .file("ten", 10)]).build()
+        let cellsB = TreemapLayout.layout(root: b, in: frame)
+        #expect(cellsB.allSatisfy { isFinite($0.rect) })
+        #expect(cell(named: "empty", in: cellsB) == nil)
+        #expect(cell(named: "ten", in: cellsB) != nil)
+
+        // (c) A zero-size rect.
+        let cellsC = TreemapLayout.layout(root: sampleTree(), in: .zero)
+        #expect(cellsC.count >= 1)
+        #expect(cellsC.allSatisfy { isFinite($0.rect) })
+        let cellsD = TreemapLayout.layout(root: sampleTree(), in: CGRect(x: 0, y: 0, width: 800, height: 0),
+                                          options: flatOptions())
+        #expect(cellsD.allSatisfy { isFinite($0.rect) })
+    }
+
+    @Test func hitTestReturnsDeepest() throws {
+        let options = TreemapOptions()
+        let cells = TreemapLayout.layout(root: sampleTree(), in: frame, options: options)
+        let bs1 = try #require(cell(named: "bs1", in: cells))
+        #expect(TreemapLayout.hitTest(cells, at: CGPoint(x: bs1.rect.midX, y: bs1.rect.midY))?.node === bs1.node)
+
+        let bsub = try #require(cell(named: "bsub", in: cells))
+        #expect(bsub.showsChildren)
+        let headerPoint = CGPoint(x: bsub.rect.midX, y: bsub.rect.minY + options.headerHeight / 2)
+        #expect(TreemapLayout.hitTest(cells, at: headerPoint)?.node === bsub.node)
+
+        #expect(TreemapLayout.hitTest(cells, at: CGPoint(x: -5, y: 10)) == nil)
+        #expect(TreemapLayout.hitTest(cells, at: CGPoint(x: 900, y: 700)) == nil)
+    }
+
+    @Test func deepTreeDoesNotCrash() {
+        var node = T.file("bottom", 1_000)
+        for level in (0..<60).reversed() { node = .dir(level == 0 ? "/deep" : "d\(level)", [node]) }
+        let root = node.build()
+        let cells = TreemapLayout.layout(root: root, in: CGRect(x: 0, y: 0, width: 2000, height: 2000))
+        #expect(cells.count > 1)
+        #expect(cells.allSatisfy { isFinite($0.rect) })
+        for (i, cell) in cells.enumerated() { #expect(cell.depth == i) }
+    }
+
+    /// Timed check for the "100 000 children" requirement. The bound is deliberately loose (debug builds,
+    /// shared CI machines); the real target is well under 100 ms in release.
+    @Test func hundredThousandChildrenLayOutQuickly() {
+        let root = FileNode(name: "/many", isDirectory: true)
+        for i in 0..<100_000 {
+            root.addChild(FileNode(name: "f\(i)", isDirectory: false, size: Int64(1 + (i * 7919) % 10_000)))
+        }
+        let clock = ContinuousClock()
+        var cells: [TreemapCell] = []
+        let elapsed = clock.measure {
+            cells = TreemapLayout.layout(root: root, in: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        }
+        #expect(cells.count > 1)
+        #expect(cells.allSatisfy { isFinite($0.rect) })
+        #expect(elapsed < .seconds(3), "layout of 100 000 children took \(elapsed)")
+    }
+}
