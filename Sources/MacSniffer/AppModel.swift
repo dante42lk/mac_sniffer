@@ -21,6 +21,10 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
     var contextMenuTarget: FileNode?
     /// Message of the last failed action; ContentView shows it in an alert and clears it.
     var lastError: String?
+    /// File being previewed by Quick Look; bound to `.quickLookPreview`.
+    var quickLookURL: URL?
+    /// Bytes moved to the Trash since the scan started; they stay allocated until the Trash is emptied.
+    private(set) var trashedBytes: Int64 = 0
     /// Re-checked on app activation.
     var fullDiskAccessGranted = FullDiskAccess.isGranted()
     var fullDiskAccessBannerDismissed = false
@@ -78,6 +82,8 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
         volumeFreeBytes = nil
         volumeTotalBytes = nil
         hasUnreadableDirectories = false
+        trashedBytes = 0
+        quickLookURL = nil
         scanState = .scanning
         treeRevision += 1
 
@@ -136,7 +142,7 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
     }
 
     /// Whether `node` is still part of the current tree (history can hold trashed directories).
-    private func isLive(_ node: FileNode) -> Bool {
+    func isLive(_ node: FileNode) -> Bool {
         guard let root else { return false }
         return node.isDescendant(of: root)
     }
@@ -144,7 +150,7 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
     /// Moves the node's file or folder to the Trash and removes it from the tree. The scan root is never trashed,
     /// nor anything while a scan is still filling the tree. On failure sets `lastError` and changes nothing else.
     func trash(_ node: FileNode) {
-        guard let root, node !== root, node.parent != nil, scanState != .scanning else { return }
+        guard let root, node !== root, isLive(node), node.path.hasPrefix("/"), scanState != .scanning else { return }
         do {
             try trasher.trash(node.url)
         } catch {
@@ -161,12 +167,24 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
         if let over = hovered, over.isDescendant(of: node) { hovered = nil }
         if let target = contextMenuTarget, target.isDescendant(of: node) { contextMenuTarget = nil }
         node.removeFromParent()
-        if let free = volumeFreeBytes { volumeFreeBytes = free + size }
+        trashedBytes += size
         treeRevision += 1
+        refreshVolumeCapacity()
     }
 
     func goUp() {
         if let parent = zoomNode?.parent { zoom(to: parent) }
+    }
+
+    /// Re-reads free space off the main thread; ignored if a new scan started meanwhile.
+    private func refreshVolumeCapacity() {
+        guard let url = rootURL else { return }
+        let token = generation
+        Task { [weak self] in
+            let capacity = await Task.detached { Self.volumeCapacity(of: url) }.value
+            guard let self, self.generation == token, self.volumeTotalBytes != nil else { return }
+            self.volumeFreeBytes = capacity.free
+        }
     }
 
     private static func containsUnreadable(_ root: FileNode) -> Bool {

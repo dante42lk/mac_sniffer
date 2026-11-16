@@ -1,5 +1,4 @@
 import AppKit
-import Quartz
 import SnifferCore
 
 protocol Trasher: Sendable {
@@ -21,8 +20,13 @@ enum FileActions {
         NSWorkspace.shared.activateFileViewerSelecting([node.url])
     }
 
-    static func quickLook(_ node: FileNode) {
-        QuickLookCoordinator.shared.show(node.url)
+    /// Toggles the preview: dismisses it if showing, otherwise previews a live node.
+    static func quickLook(_ node: FileNode, model: AppModel) {
+        if model.quickLookURL != nil {
+            model.quickLookURL = nil
+        } else if model.isLive(node) {
+            model.quickLookURL = node.url
+        }
     }
 
     static func copyPath(_ node: FileNode) {
@@ -33,7 +37,7 @@ enum FileActions {
 
     /// The only route from the UI to `AppModel.trash`: asks first, names the item and size.
     static func confirmAndTrash(_ node: FileNode, model: AppModel) {
-        guard node !== model.root, model.scanState != .scanning else { return }
+        guard node !== model.root, model.isLive(node), model.scanState != .scanning else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Move \u{201C}\(node.name)\u{201D} to the Trash?"
@@ -46,23 +50,4 @@ enum FileActions {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         model.trash(node)
     }
-}
-
-/// Drives the shared QLPreviewPanel for one file at a time.
-@MainActor
-private final class QuickLookCoordinator: NSObject, @MainActor QLPreviewPanelDataSource {
-    static let shared = QuickLookCoordinator()
-    private var item: NSURL?
-
-    func show(_ url: URL) {
-        item = url as NSURL
-        guard let panel = QLPreviewPanel.shared() else { return }
-        panel.dataSource = self
-        panel.reloadData()
-        panel.makeKeyAndOrderFront(nil)
-    }
-
-    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { item == nil ? 0 : 1 }
-
-    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! { item }
 }

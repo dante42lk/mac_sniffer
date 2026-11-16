@@ -1,18 +1,14 @@
 import AppKit
 
 enum FullDiskAccess {
-    /// Probes locations that are readable only with Full Disk Access.
+    /// Opens (never lists) the user TCC database, which is readable only with Full Disk Access.
     static func isGranted() -> Bool {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        if (try? FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("Library/Safari").path)) != nil {
-            return true
-        }
-        let tcc = home.appendingPathComponent("Library/Application Support/com.apple.TCC/TCC.db")
-        if let handle = try? FileHandle(forReadingFrom: tcc) {
-            try? handle.close()
-            return true
-        }
-        return false
+        let path = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/com.apple.TCC/TCC.db").path
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return false }
+        close(fd)
+        return true
     }
 
     @MainActor static func openSettings() {

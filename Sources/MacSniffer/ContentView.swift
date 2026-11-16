@@ -157,6 +157,9 @@ struct StatusBar: View {
                 Text("\(formatBytes(model.root?.size ?? 0)) in \(model.root?.fileCount ?? 0) files")
             }
             Spacer()
+            if model.trashedBytes > 0 {
+                Text("Moved to Trash: \(formatBytes(model.trashedBytes)) \u{2014} empty the Trash to free it")
+            }
             if let free = model.volumeFreeBytes, let total = model.volumeTotalBytes {
                 Text("Free: \(formatBytes(free)) of \(formatBytes(total))")
             }

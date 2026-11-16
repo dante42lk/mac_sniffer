@@ -1,4 +1,5 @@
 import AppKit
+import QuickLook
 import SnifferCore
 import SwiftUI
 
@@ -174,7 +175,7 @@ private struct TreemapOverlayLayer: View {
     }
 }
 
-/// Watches right-clicks (and control-clicks) so the context menu acts on the cell under the pointer at that moment.
+/// Selects the hovered cell on right-click / control-click.
 @MainActor private final class RightClickMonitor {
     private var token: Any?
 
@@ -232,6 +233,8 @@ struct TreemapView: View {
                     pointer = point
                     let node = TreemapLayout.hitTest(cells, at: point)?.node
                     if model.hovered !== node { model.hovered = node }
+                    // Hover stops while a menu is tracking, so the menu is always built for the cell under the pointer.
+                    model.contextMenuTarget = node
                 case .ended:
                     // Deliberately keeps `contextMenuTarget`: the menu opening can end the hover.
                     pointer = nil
@@ -253,7 +256,7 @@ struct TreemapView: View {
             .onKeyPress(keys: [.space, .delete]) { press in
                 guard let node = model.selection else { return .ignored }
                 if press.key == .space {
-                    FileActions.quickLook(node)
+                    FileActions.quickLook(node, model: model)
                     return .handled
                 }
                 guard press.modifiers.contains(.command), node !== model.root else { return .ignored }
@@ -263,13 +266,11 @@ struct TreemapView: View {
             .contextMenu { NodeContextMenu(model: model) }
             .onAppear {
                 rightClicks.start { [model] in
-                    // Runs before the menu is built: capture the cell under the pointer and select it.
-                    let node = pointer.flatMap { TreemapLayout.hitTest(cells, at: $0)?.node }
-                    model.contextMenuTarget = node
-                    if let node { model.selection = node }
+                    if let node = model.hovered { model.selection = node }
                 }
             }
             .onDisappear { rightClicks.stop() }
+            .quickLookPreview(Bindable(model).quickLookURL)
         }
         .clipped()
     }
@@ -322,7 +323,7 @@ struct NodeContextMenu: View {
                     .disabled(model.scanState == .scanning)
             }
             Button("Reveal in Finder") { FileActions.reveal(node) }
-            Button("Quick Look") { FileActions.quickLook(node) }
+            Button("Quick Look") { FileActions.quickLook(node, model: model) }
             Button("Copy Path") { FileActions.copyPath(node) }
             if node.isDirectory, node !== model.zoomNode {
                 Button("Zoom In") { model.zoom(to: node) }

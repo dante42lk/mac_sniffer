@@ -123,7 +123,6 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
         model.selection = node
         let size = node.size, rootSize = root.size, count = root.fileCount, path = node.path
         let revision = model.treeRevision
-        let free = model.volumeFreeBytes ?? 0
 
         model.trash(node)
 
@@ -133,7 +132,7 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
         #expect(model.treeRevision > revision)
         #expect(model.selection == nil)
         #expect(!sub.children.contains { $0 === node })
-        #expect(model.volumeFreeBytes == free + size)
+        #expect(model.trashedBytes == size)
         #expect(model.lastError == nil)
     }
 
@@ -154,6 +153,7 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
         #expect(root.fileCount == count)
         #expect(sub.children.count == kids)
         #expect(model.treeRevision == revision)
+        #expect(model.trashedBytes == 0)
         #expect(model.selection === node)
     }
 
@@ -179,6 +179,26 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
         #expect(model.zoomNode === root)
         #expect(model.hovered == nil)
         #expect(!model.canGoBack || model.zoomNode === root)
+    }
+
+    @Test func trashingRetainedDescendantOfTrashedNodeIsRefused() async throws {
+        let recorder = RecordingTrasher()
+        let (model, dir) = try await scanned(recorder)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let root = try #require(model.root)
+        let sub = try #require(root.children.first { $0.name == "sub" })
+        let child = try #require(sub.children.first)
+        model.trash(sub)
+        #expect(recorder.urls.count == 1)
+        let size = root.size, count = root.fileCount, revision = model.treeRevision, trashed = model.trashedBytes
+
+        model.trash(child)
+
+        #expect(recorder.urls.count == 1)
+        #expect(model.lastError == nil)
+        #expect(root.size == size && root.fileCount == count)
+        #expect(model.treeRevision == revision)
+        #expect(model.trashedBytes == trashed)
     }
 
     @Test func trashRootIsRefused() async throws {
