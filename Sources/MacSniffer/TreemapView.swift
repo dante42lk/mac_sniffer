@@ -161,11 +161,46 @@ private struct TreemapBaseLayer: View, Equatable {
     }
 }
 
+/// Cheap layer with the selection and hover outlines. Takes both as inputs so changes in the parent's body redraw it.
+private struct TreemapOverlayLayer: View {
+    let cells: [TreemapCell]
+    let hovered: FileNode?
+    let selection: FileNode?
+
+    var body: some View {
+        Canvas { ctx, _ in
+            drawTreemapOverlay(ctx, cells: cells, hovered: hovered, selection: selection, accent: .accentColor)
+        }
+    }
+}
+
+/// Watches right-clicks (and control-clicks) so the context menu acts on the cell under the pointer at that moment.
+@MainActor private final class RightClickMonitor {
+    private var token: Any?
+
+    func start(_ handler: @escaping @MainActor () -> Void) {
+        guard token == nil else { return }
+        token = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { event in
+            if event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
+                MainActor.assumeIsolated { handler() }
+            }
+            return event
+        }
+    }
+
+    func stop() {
+        if let token { NSEvent.removeMonitor(token) }
+        token = nil
+    }
+}
+
 struct TreemapView: View {
     let model: AppModel
     @State private var cells: [TreemapCell] = []
     @State private var token = 0
     @State private var pointer: CGPoint?
+    @State private var rightClicks = RightClickMonitor()
+    @FocusState private var focused: Bool
 
     private struct LayoutKey: Equatable {
         var size: CGSize
@@ -180,11 +215,8 @@ struct TreemapView: View {
             ZStack(alignment: .topLeading) {
                 TreemapBaseLayer(cells: cells, token: token, size: geo.size, filter: model.filterText)
                     .equatable()
-                Canvas { ctx, _ in
-                    drawTreemapOverlay(ctx, cells: cells, hovered: model.hovered, selection: model.selection,
-                                       accent: .accentColor)
-                }
-                .allowsHitTesting(false)
+                TreemapOverlayLayer(cells: cells, hovered: model.hovered, selection: model.selection)
+                    .allowsHitTesting(false)
                 if let pointer, let node = model.hovered {
                     tooltip(for: node)
                         .offset(x: pointer.x + 14, y: pointer.y + 18)
@@ -200,13 +232,14 @@ struct TreemapView: View {
                     pointer = point
                     let node = TreemapLayout.hitTest(cells, at: point)?.node
                     if model.hovered !== node { model.hovered = node }
-                    model.contextMenuTarget = node
                 case .ended:
+                    // Deliberately keeps `contextMenuTarget`: the menu opening can end the hover.
                     pointer = nil
                     if model.hovered != nil { model.hovered = nil }
                 }
             }
             .simultaneousGesture(SpatialTapGesture(count: 1).onEnded { tap in
+                focused = true
                 model.selection = TreemapLayout.hitTest(cells, at: tap.location)?.node
             })
             .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
@@ -214,7 +247,29 @@ struct TreemapView: View {
                 let target = node.isDirectory ? node : node.parent
                 if let target, target !== model.zoomNode { model.zoom(to: target) }
             })
+            .focusable()
+            .focused($focused)
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.space, .delete]) { press in
+                guard let node = model.selection else { return .ignored }
+                if press.key == .space {
+                    FileActions.quickLook(node)
+                    return .handled
+                }
+                guard press.modifiers.contains(.command), node !== model.root else { return .ignored }
+                FileActions.confirmAndTrash(node, model: model)
+                return .handled
+            }
             .contextMenu { NodeContextMenu(model: model) }
+            .onAppear {
+                rightClicks.start { [model] in
+                    // Runs before the menu is built: capture the cell under the pointer and select it.
+                    let node = pointer.flatMap { TreemapLayout.hitTest(cells, at: $0)?.node }
+                    model.contextMenuTarget = node
+                    if let node { model.selection = node }
+                }
+            }
+            .onDisappear { rightClicks.stop() }
         }
         .clipped()
     }
@@ -256,11 +311,22 @@ private struct TooltipFlip: ViewModifier {
     }
 }
 
-/// Placeholder; Task 6 fills it in.
+/// Acts on `model.contextMenuTarget`, which is captured when the menu is opened and never changed by hover.
 struct NodeContextMenu: View {
     let model: AppModel
 
     var body: some View {
-        Button("Copy Path") {}.disabled(true)
+        if let node = model.contextMenuTarget {
+            if node !== model.root {
+                Button("Move to Trash…") { FileActions.confirmAndTrash(node, model: model) }
+                    .disabled(model.scanState == .scanning)
+            }
+            Button("Reveal in Finder") { FileActions.reveal(node) }
+            Button("Quick Look") { FileActions.quickLook(node) }
+            Button("Copy Path") { FileActions.copyPath(node) }
+            if node.isDirectory, node !== model.zoomNode {
+                Button("Zoom In") { model.zoom(to: node) }
+            }
+        }
     }
 }

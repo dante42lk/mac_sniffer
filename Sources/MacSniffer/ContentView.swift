@@ -14,6 +14,7 @@ struct ContentView: View {
             if model.root == nil {
                 EmptyStateView(model: model)
             } else {
+                if model.showsFullDiskAccessBanner { FullDiskAccessBanner(model: model) }
                 BreadcrumbBar(model: model)
                 Divider()
                 TreemapView(model: model)
@@ -22,6 +23,16 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 900, minHeight: 600)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.fullDiskAccessGranted = FullDiskAccess.isGranted()
+        }
+        .alert("Couldn\u{2019}t Move to Trash", isPresented: Binding(
+            get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })
+        ) {
+            Button("OK") { model.lastError = nil }
+        } message: {
+            Text(model.lastError ?? "")
+        }
         .navigationTitle(model.root.map { "MacSniffer — \($0.name)" } ?? "MacSniffer")
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -61,6 +72,25 @@ private func chooseFolder(_ model: AppModel) {
     panel.allowsMultipleSelection = false
     panel.prompt = "Scan"
     if panel.runModal() == .OK, let url = panel.url { model.startScan(url) }
+}
+
+struct FullDiskAccessBanner: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lock.shield")
+            Text("Some folders can\u{2019}t be read without Full Disk Access.")
+            Button("Open System Settings") { FullDiskAccess.openSettings() }
+            Spacer()
+            Button { model.fullDiskAccessBannerDismissed = true } label: { Image(systemName: "xmark") }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+        }
+        .font(.callout)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Color.yellow.opacity(0.25))
+    }
 }
 
 struct EmptyStateView: View {
