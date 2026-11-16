@@ -93,7 +93,8 @@ enum SnapshotCommand {
         }
 
         let size = options.size
-        let cells = TreemapLayout.layout(root: node, in: CGRect(origin: .zero, size: size))
+        let cells = TreemapLayout.layout(root: node, in: CGRect(origin: .zero, size: size),
+                                         options: treemapOptions(zoomedTo: node))
         let filter = options.filter
         let view = Canvas { ctx, size in
             drawTreemap(ctx, cells: cells, size: size, filter: filter, hovered: nil, selection: nil,

@@ -37,6 +37,19 @@ struct MacSnifferApp: App {
                 Button("Up") { model.goUp() }
                     .keyboardShortcut(.upArrow, modifiers: .command).disabled(!model.canGoUp)
             }
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Move to Trash\u{2026}") {
+                    if let node = model.selection { FileActions.confirmAndTrash(node, model: model) }
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(!model.canTrashSelection)
+                Button("Quick Look") {
+                    if let node = model.selection { FileActions.quickLook(node, model: model) }
+                }
+                .keyboardShortcut("y", modifiers: .command)
+                .disabled(model.selection.map { !model.isLive($0) } ?? true)
+            }
         }
     }
 }

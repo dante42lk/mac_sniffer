@@ -4,6 +4,13 @@ import SnifferCore
 
 enum ScanState: Equatable { case idle, scanning, finished, cancelled }
 
+enum FullDiskAccessBannerKind: Equatable {
+    /// Access not granted and the scan is likely to miss folders.
+    case needsAccess
+    /// Access was granted after a scan that could not read some folders.
+    case rescanNeeded
+}
+
 @MainActor @Observable final class AppModel {
     private(set) var root: FileNode?
     /// Directory currently filling the map; `root` after a scan starts.
@@ -28,12 +35,15 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
     /// Re-checked on app activation.
     var fullDiskAccessGranted = FullDiskAccess.isGranted()
     var fullDiskAccessBannerDismissed = false
-    /// Set when a finished scan contains a directory that could not be listed.
-    private(set) var hasUnreadableDirectories = false
+    /// Set when access is granted after a scan that had unreadable folders; cleared by the next scan.
+    private(set) var fullDiskAccessRescanNeeded = false
+    /// Directories of the current scan that could not be listed.
+    private(set) var unreadableCount = 0
     @ObservationIgnored var trasher: any Trasher = SystemTrasher()
 
     @ObservationIgnored private var history = NavigationHistory<FileNode>()
     @ObservationIgnored private var scanner: DiskScanner?
+    @ObservationIgnored private var builder: ScanTreeBuilder?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     /// Identifies the current scan; a consuming task whose token no longer matches must not touch state.
     @ObservationIgnored private var generation = 0
@@ -43,11 +53,38 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
 
     var canGoBack: Bool { history.canGoBack }
     var canGoForward: Bool { history.canGoForward }
-    var showsFullDiskAccessBanner: Bool {
-        guard let root, !fullDiskAccessGranted, !fullDiskAccessBannerDismissed else { return false }
+    var fullDiskAccessBanner: FullDiskAccessBannerKind? {
+        guard let root, !fullDiskAccessBannerDismissed else { return nil }
+        if fullDiskAccessRescanNeeded { return .rescanNeeded }
+        guard !fullDiskAccessGranted else { return nil }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let insideHome = root.name == home || root.name.hasPrefix(home + "/")
-        return !insideHome || hasUnreadableDirectories
+        return !insideHome || unreadableCount > 0 ? .needsAccess : nil
+    }
+
+    /// The selection can be moved to the Trash: live, not the scan root, and no scan running.
+    var canTrashSelection: Bool {
+        guard let selection, let root else { return false }
+        return selection !== root && isLive(selection) && scanState != .scanning
+    }
+
+    /// Records the latest Full Disk Access probe. A grant after a scan that could not read some folders
+    /// turns the banner into a rescan prompt.
+    func updateFullDiskAccess(granted: Bool) {
+        if granted, !fullDiskAccessGranted, root != nil, scanState != .scanning, unreadableCount > 0 {
+            fullDiskAccessRescanNeeded = true
+            fullDiskAccessBannerDismissed = false
+        }
+        fullDiskAccessGranted = granted
+    }
+
+    /// Re-resolves the node under the pointer after the cells changed (or the pointer moved).
+    /// `point` nil means the pointer is outside the view: hover and context-menu target are left alone.
+    func resolvePointerTarget(cells: [TreemapCell], at point: CGPoint?) {
+        guard let point else { return }
+        let node = TreemapLayout.hitTest(cells, at: point)?.node
+        if hovered !== node { hovered = node }
+        if contextMenuTarget !== node { contextMenuTarget = node }
     }
 
     var canGoUp: Bool { zoomNode?.parent != nil }
@@ -71,17 +108,20 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
         let builder = ScanTreeBuilder(rootPath: url.path)
         let scanner = DiskScanner(root: url)
         self.scanner = scanner
+        self.builder = builder
         rootURL = url
         root = builder.root
         zoomNode = builder.root
         selection = nil
         hovered = nil
+        contextMenuTarget = nil
         history.reset()
         history.visit(builder.root)
         progress = ScanProgress()
         volumeFreeBytes = nil
         volumeTotalBytes = nil
-        hasUnreadableDirectories = false
+        unreadableCount = 0
+        fullDiskAccessRescanNeeded = false
         trashedBytes = 0
         quickLookURL = nil
         scanState = .scanning
@@ -89,11 +129,17 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
 
         scanTask = Task { [weak self] in
             let capacity = await Task.detached { Self.volumeCapacity(of: url) }.value
+            // Shown as soon as known, also if the scan is stopped meanwhile.
+            if let self, self.generation == token {
+                self.volumeFreeBytes = capacity.free
+                self.volumeTotalBytes = capacity.total
+            }
             var lastBump = ContinuousClock.now
             for await batch in scanner.listings() {
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 builder.apply(batch)
                 self.progress = builder.progress
+                if self.unreadableCount != builder.unreadableCount { self.unreadableCount = builder.unreadableCount }
                 if ContinuousClock.now - lastBump >= Self.revisionInterval {
                     lastBump = .now
                     self.treeRevision += 1
@@ -101,19 +147,24 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
             }
             guard let self, self.generation == token, !Task.isCancelled else { return }
             self.progress = builder.progress
-            self.volumeFreeBytes = capacity.free
-            self.volumeTotalBytes = capacity.total
-            self.hasUnreadableDirectories = Self.containsUnreadable(builder.root)
+            self.unreadableCount = builder.unreadableCount
             self.treeRevision += 1
             self.scanState = .finished
             self.scanTask = nil
             self.scanner = nil
+            self.builder = nil
         }
     }
 
     func stopScan() {
         guard scanState == .scanning else { return }
+        let builder = self.builder
         cancelRunningScan()
+        if let builder {
+            // Nothing is applied after cancellation, so this matches the tree on the map.
+            progress = builder.progress
+            unreadableCount = builder.unreadableCount
+        }
         scanState = .cancelled
         treeRevision += 1
     }
@@ -126,19 +177,25 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
     func zoom(to node: FileNode) {
         guard node.isDirectory, node !== zoomNode else { return }
         history.visit(node)
-        zoomNode = node
+        setZoomNode(node)
     }
 
     func goBack() {
         while let node = history.goBack() {
-            if isLive(node) { zoomNode = node; return }
+            if isLive(node) { setZoomNode(node); return }
         }
     }
 
     func goForward() {
         while let node = history.goForward() {
-            if isLive(node) { zoomNode = node; return }
+            if isLive(node) { setZoomNode(node); return }
         }
+    }
+
+    /// The selection never outlives navigation away from it.
+    private func setZoomNode(_ node: FileNode) {
+        zoomNode = node
+        if let selected = selection, !selected.isDescendant(of: node) { selection = nil }
     }
 
     /// Whether `node` is still part of the current tree (history can hold trashed directories).
@@ -148,28 +205,47 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
     }
 
     /// Moves the node's file or folder to the Trash and removes it from the tree. The scan root is never trashed,
-    /// nor anything while a scan is still filling the tree. On failure sets `lastError` and changes nothing else.
+    /// nor anything while a scan is still filling the tree. If the item is already gone from disk, the node is
+    /// removed as a ghost and `lastError` says so. On any other failure sets `lastError` and changes nothing else.
     func trash(_ node: FileNode) {
         guard let root, node !== root, isLive(node), node.path.hasPrefix("/"), scanState != .scanning else { return }
         do {
             try trasher.trash(node.url)
         } catch {
-            lastError = "Couldn\u{2019}t move \u{201C}\(node.name)\u{201D} to the Trash. \(error.localizedDescription)"
+            if Self.isNoSuchFile(error) {
+                removeFromTree(node)
+                lastError = "\u{201C}\(node.name)\u{201D} no longer exists on disk. It was removed from the map."
+            } else {
+                lastError = "Couldn\u{2019}t move \u{201C}\(node.name)\u{201D} to the Trash. \(error.localizedDescription)"
+            }
             return
         }
-        let parent = node.parent
         let size = node.size
-        if let zoom = zoomNode, zoom.isDescendant(of: node), let parent {
+        removeFromTree(node)
+        trashedBytes += size
+        refreshVolumeCapacity()
+    }
+
+    private func removeFromTree(_ node: FileNode) {
+        if let zoom = zoomNode, zoom.isDescendant(of: node), let parent = node.parent {
             history.visit(parent)
             zoomNode = parent
         }
         if let selected = selection, selected.isDescendant(of: node) { selection = nil }
         if let over = hovered, over.isDescendant(of: node) { hovered = nil }
         if let target = contextMenuTarget, target.isDescendant(of: node) { contextMenuTarget = nil }
+        if let previewed = quickLookURL?.standardizedFileURL.path {
+            let path = node.path
+            if previewed == path || previewed.hasPrefix(path + "/") { quickLookURL = nil }
+        }
         node.removeFromParent()
-        trashedBytes += size
         treeRevision += 1
-        refreshVolumeCapacity()
+    }
+
+    private static func isNoSuchFile(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSCocoaErrorDomain
+            && (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError)
     }
 
     func goUp() {
@@ -187,20 +263,12 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
         }
     }
 
-    private static func containsUnreadable(_ root: FileNode) -> Bool {
-        var stack = [root]
-        while let node = stack.popLast() {
-            if node.isUnreadable { return true }
-            stack.append(contentsOf: node.children.lazy.filter(\.isDirectory))
-        }
-        return false
-    }
-
     private func cancelRunningScan() {
         scanTask?.cancel()
         scanTask = nil
         scanner?.cancel()
         scanner = nil
+        builder = nil
     }
 
     private nonisolated static func volumeCapacity(of url: URL) -> (free: Int64?, total: Int64?) {

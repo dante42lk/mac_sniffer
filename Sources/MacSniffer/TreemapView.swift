@@ -15,6 +15,14 @@ enum TreemapPalette {
     static let background = Color(red: 0.17, green: 0.17, blue: 0.18)
 }
 
+/// Layout options for a map zoomed to `zoom`: an unreadable, zero-size folder gets about 1.5 % of the
+/// zoomed node's size so it shows as a small, labelled, hatched cell instead of disappearing.
+func treemapOptions(zoomedTo zoom: FileNode) -> TreemapOptions {
+    var options = TreemapOptions()
+    options.unreadableWeight = max(1, Int64(Double(zoom.size) * 0.015))
+    return options
+}
+
 /// Whether a leaf cell is dimmed by the filter.
 private func isDimmed(_ cell: TreemapCell, filter: String) -> Bool {
     !filter.isEmpty && !cell.showsChildren && !cell.node.name.localizedCaseInsensitiveContains(filter)
@@ -231,10 +239,8 @@ struct TreemapView: View {
                 switch phase {
                 case .active(let point):
                     pointer = point
-                    let node = TreemapLayout.hitTest(cells, at: point)?.node
-                    if model.hovered !== node { model.hovered = node }
                     // Hover stops while a menu is tracking, so the menu is always built for the cell under the pointer.
-                    model.contextMenuTarget = node
+                    model.resolvePointerTarget(cells: cells, at: point)
                 case .ended:
                     // Deliberately keeps `contextMenuTarget`: the menu opening can end the hover.
                     pointer = nil
@@ -253,14 +259,10 @@ struct TreemapView: View {
             .focusable()
             .focused($focused)
             .focusEffectDisabled()
-            .onKeyPress(keys: [.space, .delete]) { press in
+            // ⌘⌫ and ⌘Y are menu commands (MacSnifferApp); Space works while the map has focus.
+            .onKeyPress(.space) {
                 guard let node = model.selection else { return .ignored }
-                if press.key == .space {
-                    FileActions.quickLook(node, model: model)
-                    return .handled
-                }
-                guard press.modifiers.contains(.command), node !== model.root else { return .ignored }
-                FileActions.confirmAndTrash(node, model: model)
+                FileActions.quickLook(node, model: model)
                 return .handled
             }
             .contextMenu { NodeContextMenu(model: model) }
@@ -281,8 +283,11 @@ struct TreemapView: View {
             token += 1
             return
         }
-        cells = TreemapLayout.layout(root: zoom, in: CGRect(origin: .zero, size: size))
+        cells = TreemapLayout.layout(root: zoom, in: CGRect(origin: .zero, size: size),
+                                     options: treemapOptions(zoomedTo: zoom))
         token += 1
+        // The cell under a still pointer may have changed (zoom, resize, scan progress, trash).
+        model.resolvePointerTarget(cells: cells, at: pointer)
     }
 
     private func tooltip(for node: FileNode) -> some View {
@@ -290,6 +295,9 @@ struct TreemapView: View {
             Text(node.path).font(.system(size: 11, weight: .medium)).lineLimit(3).truncationMode(.middle)
             Text(node.isDirectory ? "\(formatBytes(node.size)) — \(node.fileCount) files" : formatBytes(node.size))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
+            if node.isDirectory && node.isUnreadable {
+                Text("Can\u{2019}t be read without permission").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
         .frame(maxWidth: 360, alignment: .leading)

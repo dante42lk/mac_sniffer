@@ -35,13 +35,25 @@ enum FileActions {
         pasteboard.setString(node.path, forType: .string)
     }
 
+    /// Title and informative text of the trash confirmation. After a stopped scan the size is a lower bound.
+    nonisolated static func trashConfirmationText(name: String, sizeText: String, path: String,
+                                                  scanState: ScanState) -> (title: String, message: String) {
+        var message = "\(sizeText) in \(path). You can restore it from the Trash."
+        if scanState == .cancelled {
+            message += " The scan was stopped early, so the real size may be larger."
+        }
+        return ("Move \u{201C}\(name)\u{201D} to the Trash?", message)
+    }
+
     /// The only route from the UI to `AppModel.trash`: asks first, names the item and size.
     static func confirmAndTrash(_ node: FileNode, model: AppModel) {
         guard node !== model.root, model.isLive(node), model.scanState != .scanning else { return }
+        let text = trashConfirmationText(name: node.name, sizeText: formatBytes(node.size), path: node.path,
+                                         scanState: model.scanState)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Move \u{201C}\(node.name)\u{201D} to the Trash?"
-        alert.informativeText = "\(formatBytes(node.size)) in \(node.path). You can restore it from the Trash."
+        alert.messageText = text.title
+        alert.informativeText = text.message
         let trashButton = alert.addButton(withTitle: "Move to Trash")
         trashButton.hasDestructiveAction = true
         trashButton.keyEquivalent = ""

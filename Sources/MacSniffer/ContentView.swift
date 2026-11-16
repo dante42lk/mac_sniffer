@@ -14,7 +14,7 @@ struct ContentView: View {
             if model.root == nil {
                 EmptyStateView(model: model)
             } else {
-                if model.showsFullDiskAccessBanner { FullDiskAccessBanner(model: model) }
+                if let kind = model.fullDiskAccessBanner { FullDiskAccessBanner(model: model, kind: kind) }
                 BreadcrumbBar(model: model)
                 Divider()
                 TreemapView(model: model)
@@ -24,7 +24,7 @@ struct ContentView: View {
         }
         .frame(minWidth: 900, minHeight: 600)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            model.fullDiskAccessGranted = FullDiskAccess.isGranted()
+            model.updateFullDiskAccess(granted: FullDiskAccess.isGranted())
         }
         .alert("Couldn\u{2019}t Move to Trash", isPresented: Binding(
             get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })
@@ -76,12 +76,19 @@ private func chooseFolder(_ model: AppModel) {
 
 struct FullDiskAccessBanner: View {
     let model: AppModel
+    let kind: FullDiskAccessBannerKind
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "lock.shield")
-            Text("Some folders can\u{2019}t be read without Full Disk Access.")
-            Button("Open System Settings") { FullDiskAccess.openSettings() }
+            switch kind {
+            case .needsAccess:
+                Text("Some folders can\u{2019}t be read without Full Disk Access.")
+                Button("Open System Settings") { FullDiskAccess.openSettings() }
+            case .rescanNeeded:
+                Text("Full Disk Access granted. Rescan to include the folders that couldn\u{2019}t be read.")
+                Button("Rescan") { model.rescan() }
+            }
             Spacer()
             Button { model.fullDiskAccessBannerDismissed = true } label: { Image(systemName: "xmark") }
                 .buttonStyle(.plain)
@@ -155,6 +162,12 @@ struct StatusBar: View {
                 Text("Scan stopped — \(formatBytes(model.progress.bytes)) in \(model.progress.files) files")
             } else {
                 Text("\(formatBytes(model.root?.size ?? 0)) in \(model.root?.fileCount ?? 0) files")
+            }
+            if model.unreadableCount > 0 {
+                Text(model.unreadableCount == 1
+                     ? "1 folder couldn\u{2019}t be read"
+                     : "\(model.unreadableCount) folders couldn\u{2019}t be read")
+                    .foregroundStyle(.secondary)
             }
             Spacer()
             if model.trashedBytes > 0 {
