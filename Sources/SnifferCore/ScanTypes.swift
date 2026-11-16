@@ -32,6 +32,7 @@ public struct ScanProgress: Sendable, Equatable {
     public var files: Int = 0
     public var directories: Int = 0
     public var currentPath: String = ""
+    public init() {}
 }
 
 public struct ScanOptions: Sendable {
