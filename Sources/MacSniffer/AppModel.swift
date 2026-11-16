@@ -17,6 +17,8 @@ enum ScanState: Equatable { case idle, scanning, finished, cancelled }
     var filterText = ""
     var selection: FileNode?
     var hovered: FileNode?
+    /// Node under the pointer when a context menu opens.
+    var contextMenuTarget: FileNode?
 
     @ObservationIgnored private var history = NavigationHistory<FileNode>()
     @ObservationIgnored private var scanner: DiskScanner?

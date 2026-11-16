@@ -10,6 +10,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+enum MacSnifferLauncher {
+    @MainActor static func main() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == "--snapshot" {
+            SnapshotCommand.run(arguments: Array(arguments.dropFirst()))  // never returns
+        }
+        MacSnifferApp.main()
+    }
+}
+
 struct MacSnifferApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model = AppModel()
@@ -17,6 +27,16 @@ struct MacSnifferApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(model: model)
+        }
+        .commands {
+            CommandGroup(after: .toolbar) {
+                Button("Back") { model.goBack() }
+                    .keyboardShortcut("[", modifiers: .command).disabled(!model.canGoBack)
+                Button("Forward") { model.goForward() }
+                    .keyboardShortcut("]", modifiers: .command).disabled(!model.canGoForward)
+                Button("Up") { model.goUp() }
+                    .keyboardShortcut(.upArrow, modifiers: .command).disabled(!model.canGoUp)
+            }
         }
     }
 }

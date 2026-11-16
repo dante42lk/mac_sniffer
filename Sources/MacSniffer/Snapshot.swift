@@ -1,0 +1,116 @@
+import AppKit
+import Foundation
+import SnifferCore
+import SwiftUI
+
+/// `MacSniffer --snapshot <scanPath> <outPNG> [--zoom <rel path>] [--filter <text>] [--size WxH]`
+/// Scans, lays out, renders the treemap offscreen at 2x with the live view's drawing code, writes a PNG.
+enum SnapshotCommand {
+    struct Options {
+        var scanPath: String
+        var output: String
+        var zoom: String?
+        var filter = ""
+        var size = CGSize(width: 1400, height: 900)
+    }
+
+    struct Failure: Error { let message: String }
+
+    @MainActor static func run(arguments: [String]) -> Never {
+        let options: Options
+        do { options = try parse(arguments) } catch let failure as Failure {
+            fail(failure.message)
+        } catch { fail("\(error)") }
+
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        Task { @MainActor in
+            do {
+                let path = try await render(options)
+                print(path)
+                exit(0)
+            } catch let failure as Failure {
+                fail(failure.message)
+            } catch { fail("\(error)") }
+        }
+        NSApplication.shared.run()
+        exit(0)
+    }
+
+    private static func fail(_ message: String) -> Never {
+        FileHandle.standardError.write(Data("snapshot: \(message)\n".utf8))
+        exit(1)
+    }
+
+    static func parse(_ args: [String]) throws -> Options {
+        var positional: [String] = []
+        var zoom: String?, filter = "", size = CGSize(width: 1400, height: 900)
+        var i = 0
+        func value(_ flag: String) throws -> String {
+            i += 1
+            guard i < args.count else { throw Failure(message: "missing value for \(flag)") }
+            return args[i]
+        }
+        while i < args.count {
+            switch args[i] {
+            case "--zoom": zoom = try value("--zoom")
+            case "--filter": filter = try value("--filter")
+            case "--size":
+                let parts = try value("--size").split(separator: "x").compactMap { Double($0) }
+                guard parts.count == 2, parts.allSatisfy({ $0 >= 50 }) else {
+                    throw Failure(message: "--size must look like 1400x900")
+                }
+                size = CGSize(width: parts[0], height: parts[1])
+            default: positional.append(args[i])
+            }
+            i += 1
+        }
+        guard positional.count == 2 else {
+            throw Failure(message: "usage: --snapshot <scanPath> <outPNG> [--zoom <path>] [--filter <text>] [--size WxH]")
+        }
+        return Options(scanPath: positional[0], output: positional[1], zoom: zoom, filter: filter, size: size)
+    }
+
+    @MainActor
+    static func render(_ options: Options) async throws -> String {
+        let scanURL = URL(fileURLWithPath: (options.scanPath as NSString).expandingTildeInPath)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: scanURL.path, isDirectory: &isDir), isDir.boolValue else {
+            throw Failure(message: "not a directory: \(scanURL.path)")
+        }
+        let model = AppModel()
+        model.startScan(scanURL)
+        while model.scanState == .scanning { try await Task.sleep(for: .milliseconds(50)) }
+        guard var node = model.root else { throw Failure(message: "scan produced no tree") }
+
+        if let zoom = options.zoom {
+            for component in zoom.split(separator: "/") {
+                guard let next = node.children.first(where: { $0.name == component }), next.isDirectory else {
+                    throw Failure(message: "zoom path not found: \(zoom)")
+                }
+                node = next
+            }
+            model.zoom(to: node)
+        }
+
+        let size = options.size
+        let cells = TreemapLayout.layout(root: node, in: CGRect(origin: .zero, size: size))
+        let filter = options.filter
+        let view = Canvas { ctx, size in
+            drawTreemap(ctx, cells: cells, size: size, filter: filter, hovered: nil, selection: nil,
+                        accent: .accentColor)
+        }
+        .frame(width: size.width, height: size.height)
+
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        guard let cgImage = renderer.cgImage else { throw Failure(message: "rendering failed") }
+        guard let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
+            throw Failure(message: "PNG encoding failed")
+        }
+        let outURL = URL(fileURLWithPath: options.output)
+        try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try png.write(to: outURL)
+        return outURL.path
+    }
+}

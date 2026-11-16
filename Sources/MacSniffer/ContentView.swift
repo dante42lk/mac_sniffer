@@ -16,7 +16,7 @@ struct ContentView: View {
             } else {
                 BreadcrumbBar(model: model)
                 Divider()
-                TreemapPlaceholderView(model: model)
+                TreemapView(model: model)
                 Divider()
                 StatusBar(model: model)
             }
@@ -108,38 +108,6 @@ struct BreadcrumbBar: View {
             .padding(.horizontal, 8)
         }
         .frame(height: 28)
-    }
-}
-
-/// Stand-in for the treemap: lists the zoom node's children by size. Replaced by `TreemapView` in Task 5.
-struct TreemapPlaceholderView: View {
-    let model: AppModel
-    private static let maxRows = 500
-
-    var body: some View {
-        // Reading treeRevision makes the view refresh as the (non-observable) tree grows.
-        let _ = model.treeRevision
-        let children = visibleChildren()
-        List(children.indices, id: \.self) { index in
-            let node = children[index]
-            HStack {
-                Image(systemName: node.isDirectory ? "folder" : "doc")
-                Text(node.name).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Text(formatBytes(node.size)).monospacedDigit().foregroundStyle(.secondary)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) { model.zoom(to: node) }
-        }
-    }
-
-    private func visibleChildren() -> [FileNode] {
-        guard let zoom = model.zoomNode else { return [] }
-        var nodes = zoom.children
-        let filter = model.filterText
-        if !filter.isEmpty { nodes = nodes.filter { $0.name.localizedCaseInsensitiveContains(filter) } }
-        nodes.sort { $0.size > $1.size }
-        return Array(nodes.prefix(Self.maxRows))
     }
 }
 
