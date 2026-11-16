@@ -235,13 +235,13 @@ private func sampleTree() -> FileNode {
         let root = treeWithUnreadable()
         #expect(root.size == 900)
         var options = flatOptions()
-        options.unreadableWeight = 100
+        options.unreadableFraction = 0.25  // 225 of the parent's 900 real bytes
         let cells = TreemapLayout.layout(root: root, in: CGRect(x: 0, y: 0, width: 1000, height: 100),
                                          options: options)
         let locked = try #require(cell(named: "locked", in: cells))
         #expect(locked.node.isUnreadable)
         #expect(!locked.showsChildren)
-        #expect(abs(Double(locked.rect.width * locked.rect.height) - 10_000) <= 1)
+        #expect(abs(Double(locked.rect.width * locked.rect.height) - 20_000) <= 1)
         let a = try #require(cell(named: "a", in: cells)).rect
         let b = try #require(cell(named: "b", in: cells)).rect
         #expect(abs(Double(a.width * a.height) / Double(b.width * b.height) - 2) < 0.001)
@@ -255,9 +255,46 @@ private func sampleTree() -> FileNode {
         ], unreadable: false))
         builder.apply(DirectoryListing(id: 1, path: "/r/locked", entries: [], unreadable: true))
         var options = flatOptions()
-        options.unreadableWeight = 1
+        options.unreadableFraction = 0.03
         let cells = TreemapLayout.layout(root: builder.root, in: frame, options: options)
         #expect(cells.first?.showsChildren == true)
         #expect(cell(named: "locked", in: cells) != nil)
+    }
+
+    @Test func unreadableWeightIsRelativeToItsOwnParent() throws {
+        // Root 200 GB: one huge file and a 10 MB folder "small" holding files plus an unreadable folder.
+        let mb: Int64 = 1_000_000
+        let builder = ScanTreeBuilder(rootPath: "/r")
+        builder.apply(DirectoryListing(id: 0, path: "/r", entries: [
+            ScannedEntry(name: "huge", size: 200_000 * mb - 10 * mb, directoryID: nil),
+            ScannedEntry(name: "small", size: 0, directoryID: 1),
+        ], unreadable: false))
+        builder.apply(DirectoryListing(id: 1, path: "/r/small", entries: [
+            ScannedEntry(name: "s1", size: 5 * mb, directoryID: nil),
+            ScannedEntry(name: "s2", size: 3 * mb, directoryID: nil),
+            ScannedEntry(name: "s3", size: 1_500_000, directoryID: nil),
+            ScannedEntry(name: "s4", size: 500_000, directoryID: nil),
+            ScannedEntry(name: "locked", size: 0, directoryID: 2),
+        ], unreadable: false))
+        builder.apply(DirectoryListing(id: 2, path: "/r/small/locked", entries: [], unreadable: true))
+        let root = builder.root
+        // "huge" takes a full-height column; the 10 MB folder gets the remaining ~200 x 300 strip.
+        let frame = CGRect(x: 0, y: 0, width: 4_000_000, height: 300)
+        var options = flatOptions()
+        options.minChildSide = 3
+
+        let without = TreemapLayout.layout(root: root, in: frame, options: options)
+        options.unreadableFraction = 0.03
+        let with = TreemapLayout.layout(root: root, in: frame, options: options)
+
+        let small = try #require(cell(named: "small", in: with))
+        #expect(small.showsChildren)
+        let locked = try #require(cell(named: "locked", in: with))
+        let parentArea = Double(small.rect.width * small.rect.height)
+        #expect(Double(locked.rect.width * locked.rect.height) < 0.05 * parentArea)
+        let realBefore = Set(without.filter { $0.node.parent === small.node }.map(\.node.name))
+        let realAfter = Set(with.filter { $0.node.parent === small.node && !$0.node.isUnreadable }.map(\.node.name))
+        #expect(realBefore == ["s1", "s2", "s3", "s4"])
+        #expect(realAfter == realBefore)
     }
 }

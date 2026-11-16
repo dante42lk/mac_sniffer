@@ -37,6 +37,8 @@ enum FullDiskAccessBannerKind: Equatable {
     var fullDiskAccessBannerDismissed = false
     /// Set when access is granted after a scan that had unreadable folders; cleared by the next scan.
     private(set) var fullDiskAccessRescanNeeded = false
+    /// Access was granted while the current scan was running; checked when it finishes or is stopped.
+    @ObservationIgnored private var fullDiskAccessGrantedDuringScan = false
     /// Directories of the current scan that could not be listed.
     private(set) var unreadableCount = 0
     @ObservationIgnored var trasher: any Trasher = SystemTrasher()
@@ -71,11 +73,29 @@ enum FullDiskAccessBannerKind: Equatable {
     /// Records the latest Full Disk Access probe. A grant after a scan that could not read some folders
     /// turns the banner into a rescan prompt.
     func updateFullDiskAccess(granted: Bool) {
-        if granted, !fullDiskAccessGranted, root != nil, scanState != .scanning, unreadableCount > 0 {
-            fullDiskAccessRescanNeeded = true
-            fullDiskAccessBannerDismissed = false
+        if granted, !fullDiskAccessGranted, root != nil {
+            if scanState == .scanning {
+                fullDiskAccessGrantedDuringScan = true
+            } else {
+                offerRescanIfUnreadable()
+            }
         }
         fullDiskAccessGranted = granted
+    }
+
+    /// Called once access is known to be granted after (or during) the current scan.
+    private func offerRescanIfUnreadable() {
+        guard unreadableCount > 0 else { return }
+        fullDiskAccessRescanNeeded = true
+        fullDiskAccessBannerDismissed = false
+    }
+
+    /// End of a scan (finished or stopped): a grant that arrived meanwhile may now call for a rescan.
+    private func scanEnded() {
+        if fullDiskAccessGrantedDuringScan {
+            fullDiskAccessGrantedDuringScan = false
+            offerRescanIfUnreadable()
+        }
     }
 
     /// Re-resolves the node under the pointer after the cells changed (or the pointer moved).
@@ -122,6 +142,7 @@ enum FullDiskAccessBannerKind: Equatable {
         volumeTotalBytes = nil
         unreadableCount = 0
         fullDiskAccessRescanNeeded = false
+        fullDiskAccessGrantedDuringScan = false
         trashedBytes = 0
         quickLookURL = nil
         scanState = .scanning
@@ -150,6 +171,7 @@ enum FullDiskAccessBannerKind: Equatable {
             self.unreadableCount = builder.unreadableCount
             self.treeRevision += 1
             self.scanState = .finished
+            self.scanEnded()
             self.scanTask = nil
             self.scanner = nil
             self.builder = nil
@@ -166,6 +188,7 @@ enum FullDiskAccessBannerKind: Equatable {
             unreadableCount = builder.unreadableCount
         }
         scanState = .cancelled
+        scanEnded()
         treeRevision += 1
     }
 

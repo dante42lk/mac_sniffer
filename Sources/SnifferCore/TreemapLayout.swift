@@ -9,9 +9,10 @@ public struct TreemapOptions: Sendable {
     public var minChildSide: CGFloat = 3
     /// A directory smaller than this (either side) is drawn as a leaf.
     public var minSideForChildren: CGFloat = 28
-    /// Layout-only size given to an unreadable directory whose size is 0, so it gets a visible cell.
-    /// 0 (the default) leaves such directories out. Never changes `FileNode.size`.
-    public var unreadableWeight: Int64 = 0
+    /// Layout-only weight of an unreadable directory whose size is 0, as a fraction of the real size of the
+    /// parent it is laid out in (at least 1 byte; exactly 1 when the parent has no real size), so it gets a
+    /// small visible cell. 0 (the default) leaves such directories out. Never changes `FileNode.size`.
+    public var unreadableFraction: Double = 0
 
     public init() {}
 }
@@ -45,8 +46,10 @@ public enum TreemapLayout {
 
             items.removeAll(keepingCapacity: true)
             var total: Double = 0
+            // Unreadable folders have size 0, so the parent's size is the sum of its real children.
+            let unreadableWeight = unreadableWeight(inParentOfSize: parent.node.size, options)
             for child in parent.node.children {
-                let weight = layoutWeight(child, options)
+                let weight = child.size > 0 ? child.size : (isEmptyUnreadable(child) ? unreadableWeight : 0)
                 guard weight > 0 else { continue }
                 items.append((child, Double(weight)))
                 total += Double(weight)
@@ -85,15 +88,20 @@ public enum TreemapLayout {
                height: rect.height - options.headerHeight - 2 * options.padding)
     }
 
-    /// The size a node is laid out with: its own, or `unreadableWeight` for an empty unreadable directory.
-    private static func layoutWeight(_ node: FileNode, _ options: TreemapOptions) -> Int64 {
-        if node.size > 0 { return node.size }
-        return node.isDirectory && node.isUnreadable ? max(0, options.unreadableWeight) : 0
+    private static func isEmptyUnreadable(_ node: FileNode) -> Bool {
+        node.size == 0 && node.isDirectory && node.isUnreadable
+    }
+
+    /// 0 when unreadable folders are hidden.
+    private static func unreadableWeight(inParentOfSize size: Int64, _ options: TreemapOptions) -> Int64 {
+        guard options.unreadableFraction > 0 else { return 0 }
+        guard size > 0 else { return 1 }
+        return max(1, Int64(Double(size) * options.unreadableFraction))
     }
 
     private static func showsChildren(_ node: FileNode, _ rect: CGRect, _ options: TreemapOptions) -> Bool {
         guard node.isDirectory, !node.children.isEmpty,
-              node.size > 0 || node.children.contains(where: { layoutWeight($0, options) > 0 }),
+              node.size > 0 || (options.unreadableFraction > 0 && node.children.contains(where: isEmptyUnreadable)),
               rect.width >= options.minSideForChildren, rect.height >= options.minSideForChildren else { return false }
         let content = contentRect(of: rect, options)
         return content.width > 0 && content.height > 0

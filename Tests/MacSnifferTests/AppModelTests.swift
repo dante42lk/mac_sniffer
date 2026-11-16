@@ -486,6 +486,36 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
         #expect(model.fullDiskAccessBanner == nil)
     }
 
+    @Test func fullDiskAccessGrantDuringScanOffersRescanWhenItEnds() async throws {
+        let dir = try makeTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let locked = dir.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+
+        let model = AppModel()
+        model.fullDiskAccessGranted = false
+        model.startScan(dir)
+        try #require(model.scanState == .scanning)
+        model.updateFullDiskAccess(granted: true)
+        #expect(model.fullDiskAccessBanner != .rescanNeeded)
+        #expect(await waitFor(model, [.finished]))
+        #expect(model.unreadableCount == 1)
+        #expect(model.fullDiskAccessBanner == .rescanNeeded)
+    }
+
+    @Test func fullDiskAccessGrantDuringScanWithoutUnreadableShowsNothing() async throws {
+        let dir = try makeTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = AppModel()
+        model.fullDiskAccessGranted = false
+        model.startScan(dir)
+        model.updateFullDiskAccess(granted: true)
+        #expect(await waitFor(model, [.finished]))
+        #expect(model.fullDiskAccessBanner == nil)
+    }
+
     @Test func fullDiskAccessGrantWithoutUnreadableHidesBanner() async throws {
         let dir = try makeTree()
         defer { try? FileManager.default.removeItem(at: dir) }

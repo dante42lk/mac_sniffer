@@ -37,19 +37,30 @@ struct MacSnifferApp: App {
                 Button("Up") { model.goUp() }
                     .keyboardShortcut(.upArrow, modifiers: .command).disabled(!model.canGoUp)
             }
-            CommandGroup(after: .pasteboard) {
-                Divider()
-                Button("Move to Trash\u{2026}") {
-                    if let node = model.selection { FileActions.confirmAndTrash(node, model: model) }
-                }
-                .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(!model.canTrashSelection)
-                Button("Quick Look") {
-                    if let node = model.selection { FileActions.quickLook(node, model: model) }
-                }
-                .keyboardShortcut("y", modifiers: .command)
-                .disabled(model.selection.map { !model.isLive($0) } ?? true)
+            SelectionCommands(model: model)
+        }
+    }
+}
+
+/// Edit-menu commands on the selected node. Move to Trash (⌘⌫) needs the map to have keyboard focus, so the
+/// shortcut keeps deleting text while the Filter field is being edited.
+struct SelectionCommands: Commands {
+    let model: AppModel
+    @FocusedValue(\.treemapFocused) private var treemapFocused
+
+    var body: some Commands {
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("Move to Trash\u{2026}") {
+                if let node = model.selection { FileActions.confirmAndTrash(node, model: model) }
             }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(treemapFocused != true || !model.canTrashSelection)
+            Button("Quick Look") {
+                if let node = model.selection { FileActions.quickLook(node, model: model) }
+            }
+            .keyboardShortcut("y", modifiers: .command)
+            .disabled(model.selection.map { !model.isLive($0) } ?? true)
         }
     }
 }

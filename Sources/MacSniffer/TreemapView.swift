@@ -15,11 +15,11 @@ enum TreemapPalette {
     static let background = Color(red: 0.17, green: 0.17, blue: 0.18)
 }
 
-/// Layout options for a map zoomed to `zoom`: an unreadable, zero-size folder gets about 1.5 % of the
-/// zoomed node's size so it shows as a small, labelled, hatched cell instead of disappearing.
-func treemapOptions(zoomedTo zoom: FileNode) -> TreemapOptions {
+/// Layout options of the live map and the snapshot: an unreadable, zero-size folder gets about 3 % of its
+/// parent's size so it shows as a small, labelled, hatched cell instead of disappearing.
+func treemapOptions() -> TreemapOptions {
     var options = TreemapOptions()
-    options.unreadableWeight = max(1, Int64(Double(zoom.size) * 0.015))
+    options.unreadableFraction = 0.03
     return options
 }
 
@@ -156,6 +156,18 @@ func drawTreemap(_ ctx: GraphicsContext, cells: [TreemapCell], size: CGSize, fil
 
 // MARK: - Live view
 
+/// Whether the treemap has keyboard focus; menu commands that act on the selection read it.
+struct TreemapFocusedKey: FocusedValueKey {
+    typealias Value = Bool
+}
+
+extension FocusedValues {
+    var treemapFocused: Bool? {
+        get { self[TreemapFocusedKey.self] }
+        set { self[TreemapFocusedKey.self] = newValue }
+    }
+}
+
 /// The expensive layer: redrawn only when the layout token, size or filter changes (not on hover).
 private struct TreemapBaseLayer: View, Equatable {
     let cells: [TreemapCell]
@@ -258,6 +270,7 @@ struct TreemapView: View {
             })
             .focusable()
             .focused($focused)
+            .focusedSceneValue(\.treemapFocused, focused)
             .focusEffectDisabled()
             // ⌘⌫ and ⌘Y are menu commands (MacSnifferApp); Space works while the map has focus.
             .onKeyPress(.space) {
@@ -284,7 +297,7 @@ struct TreemapView: View {
             return
         }
         cells = TreemapLayout.layout(root: zoom, in: CGRect(origin: .zero, size: size),
-                                     options: treemapOptions(zoomedTo: zoom))
+                                     options: treemapOptions())
         token += 1
         // The cell under a still pointer may have changed (zoom, resize, scan progress, trash).
         model.resolvePointerTarget(cells: cells, at: pointer)
@@ -320,7 +333,8 @@ private struct TooltipFlip: ViewModifier {
     }
 }
 
-/// Acts on `model.contextMenuTarget`, which is captured when the menu is opened and never changed by hover.
+/// Acts on `model.contextMenuTarget`: the node under the pointer, kept current by hover and re-resolved after
+/// every relayout, so the menu is built for the cell under the pointer when it opens.
 struct NodeContextMenu: View {
     let model: AppModel
 
