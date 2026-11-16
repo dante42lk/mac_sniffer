@@ -208,4 +208,56 @@ private func sampleTree() -> FileNode {
         #expect(cells.allSatisfy { isFinite($0.rect) })
         #expect(elapsed < .seconds(3), "layout of 100 000 children took \(elapsed)")
     }
+
+    // MARK: - Unreadable directories
+
+    /// Root "/r" with files a (600), b (300) and an unreadable, zero-size directory "locked".
+    private func treeWithUnreadable() -> FileNode {
+        let builder = ScanTreeBuilder(rootPath: "/r")
+        builder.apply(DirectoryListing(id: 0, path: "/r", entries: [
+            ScannedEntry(name: "a", size: 600, directoryID: nil),
+            ScannedEntry(name: "b", size: 300, directoryID: nil),
+            ScannedEntry(name: "locked", size: 0, directoryID: 1),
+        ], unreadable: false))
+        builder.apply(DirectoryListing(id: 1, path: "/r/locked", entries: [], unreadable: true))
+        return builder.root
+    }
+
+    @Test func unreadableDirectoryHiddenWithoutWeight() {
+        let root = treeWithUnreadable()
+        let cells = TreemapLayout.layout(root: root, in: CGRect(x: 0, y: 0, width: 1000, height: 100),
+                                         options: flatOptions())
+        #expect(cell(named: "locked", in: cells) == nil)
+        #expect(cells.count == 3)
+    }
+
+    @Test func unreadableDirectoryGetsCellWithWeight() throws {
+        let root = treeWithUnreadable()
+        #expect(root.size == 900)
+        var options = flatOptions()
+        options.unreadableWeight = 100
+        let cells = TreemapLayout.layout(root: root, in: CGRect(x: 0, y: 0, width: 1000, height: 100),
+                                         options: options)
+        let locked = try #require(cell(named: "locked", in: cells))
+        #expect(locked.node.isUnreadable)
+        #expect(!locked.showsChildren)
+        #expect(abs(Double(locked.rect.width * locked.rect.height) - 10_000) <= 1)
+        let a = try #require(cell(named: "a", in: cells)).rect
+        let b = try #require(cell(named: "b", in: cells)).rect
+        #expect(abs(Double(a.width * a.height) / Double(b.width * b.height) - 2) < 0.001)
+        #expect(root.size == 900, "layout must not change sizes")
+    }
+
+    @Test func zeroSizeDirectoryWithOnlyUnreadableChildShowsIt() throws {
+        let builder = ScanTreeBuilder(rootPath: "/r")
+        builder.apply(DirectoryListing(id: 0, path: "/r", entries: [
+            ScannedEntry(name: "locked", size: 0, directoryID: 1),
+        ], unreadable: false))
+        builder.apply(DirectoryListing(id: 1, path: "/r/locked", entries: [], unreadable: true))
+        var options = flatOptions()
+        options.unreadableWeight = 1
+        let cells = TreemapLayout.layout(root: builder.root, in: frame, options: options)
+        #expect(cells.first?.showsChildren == true)
+        #expect(cell(named: "locked", in: cells) != nil)
+    }
 }

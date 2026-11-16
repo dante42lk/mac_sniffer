@@ -41,4 +41,20 @@ import Testing
         slash.addChild(users)
         #expect(users.path == "/Users")
     }
+
+    @Test func addChildrenAttachesAndPropagatesOnce() {
+        let t = makeTree()
+        let sub = FileNode(name: "sub", isDirectory: true)
+        sub.addChild(FileNode(name: "s", isDirectory: false, size: 7))
+        let z = FileNode(name: "z", isDirectory: false, size: 25)
+        t.a.addChildren([sub, z])
+        #expect(t.a.children.map(\.name) == ["x", "y", "sub", "z"])
+        #expect(sub.parent === t.a && z.parent === t.a)
+        #expect(t.a.size == 182 && t.a.fileCount == 4)
+        #expect(t.root.size == 182 && t.root.fileCount == 4)
+        t.a.addChildren([])
+        #expect(t.root.size == 182)
+        sub.removeFromParent()
+        #expect(t.root.size == 175 && t.root.fileCount == 3)
+    }
 }

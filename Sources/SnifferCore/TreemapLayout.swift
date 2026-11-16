@@ -9,6 +9,9 @@ public struct TreemapOptions: Sendable {
     public var minChildSide: CGFloat = 3
     /// A directory smaller than this (either side) is drawn as a leaf.
     public var minSideForChildren: CGFloat = 28
+    /// Layout-only size given to an unreadable directory whose size is 0, so it gets a visible cell.
+    /// 0 (the default) leaves such directories out. Never changes `FileNode.size`.
+    public var unreadableWeight: Int64 = 0
 
     public init() {}
 }
@@ -42,9 +45,11 @@ public enum TreemapLayout {
 
             items.removeAll(keepingCapacity: true)
             var total: Double = 0
-            for child in parent.node.children where child.size > 0 {
-                items.append((child, Double(child.size)))
-                total += Double(child.size)
+            for child in parent.node.children {
+                let weight = layoutWeight(child, options)
+                guard weight > 0 else { continue }
+                items.append((child, Double(weight)))
+                total += Double(weight)
             }
             guard total > 0 else { continue }
             items.sort { $0.area > $1.area }
@@ -80,8 +85,15 @@ public enum TreemapLayout {
                height: rect.height - options.headerHeight - 2 * options.padding)
     }
 
+    /// The size a node is laid out with: its own, or `unreadableWeight` for an empty unreadable directory.
+    private static func layoutWeight(_ node: FileNode, _ options: TreemapOptions) -> Int64 {
+        if node.size > 0 { return node.size }
+        return node.isDirectory && node.isUnreadable ? max(0, options.unreadableWeight) : 0
+    }
+
     private static func showsChildren(_ node: FileNode, _ rect: CGRect, _ options: TreemapOptions) -> Bool {
-        guard node.isDirectory, node.size > 0, !node.children.isEmpty,
+        guard node.isDirectory, !node.children.isEmpty,
+              node.size > 0 || node.children.contains(where: { layoutWeight($0, options) > 0 }),
               rect.width >= options.minSideForChildren, rect.height >= options.minSideForChildren else { return false }
         let content = contentRect(of: rect, options)
         return content.width > 0 && content.height > 0

@@ -47,6 +47,20 @@ public final class FileNode {
         propagate(sizeDelta: child.size, countDelta: child.fileCount)
     }
 
+    /// Same result as calling `addChild` for each, but walks the ancestors once for the whole batch.
+    public func addChildren(_ newChildren: [FileNode]) {
+        guard !newChildren.isEmpty else { return }
+        var sizeDelta: Int64 = 0
+        var countDelta = 0
+        for child in newChildren {
+            child.parent = self
+            sizeDelta += child.size
+            countDelta += child.fileCount
+        }
+        children.append(contentsOf: newChildren)
+        propagate(sizeDelta: sizeDelta, countDelta: countDelta)
+    }
+
     public func removeFromParent() {
         guard let parent else { return }
         parent.children.removeAll { $0 === self }
