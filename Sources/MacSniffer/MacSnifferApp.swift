@@ -1,12 +1,22 @@
+import AppKit
 import SwiftUI
-import SnifferCore
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Needed when launched unbundled (`swift run`), where the process starts as a background tool.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
 
 @main
 struct MacSnifferApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+    @State private var model = AppModel()
+
     var body: some Scene {
         WindowGroup {
-            Text("MacSniffer")
-                .frame(minWidth: 400, minHeight: 300)
+            ContentView(model: model)
         }
     }
 }
