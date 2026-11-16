@@ -173,6 +173,27 @@ private func node(_ from: FileNode, _ relative: String) -> FileNode? {
         #expect(r.root.size == t.allocated("a.bin"))
     }
 
+    @Test func cancelBeforeListingsFinishesStream() async throws {
+        let t = try makeNestedTree()
+        defer { t.remove() }
+        let scanner = DiskScanner(root: t.root)
+        scanner.cancel()
+        let finished = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await _ in scanner.listings() {}
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(2))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        #expect(finished, "stream did not finish within 2 s after cancel()")
+    }
+
     @Test func cancelFinishesStream() async throws {
         let t = try TempTree()
         defer { t.remove() }

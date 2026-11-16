@@ -101,7 +101,8 @@ public final class DiskScanner: Sendable {
             DispatchQueue.global(qos: .utility).async { self.cancel() }
         }
         let first = state.withLock { s -> Bool in
-            guard !s.started else { return false }
+            // Already started, or cancelled before the first call: hand back a finished stream.
+            guard !s.started, !s.finished else { return false }
             s.started = true
             s.continuation = continuation
             s.lastFlush = DiskScanner.now()
