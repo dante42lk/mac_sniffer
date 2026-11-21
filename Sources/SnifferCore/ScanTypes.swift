@@ -4,11 +4,25 @@ public struct ScannedEntry: Sendable, Equatable {
     public var size: Int64
     /// Non-nil iff directory; the id its own listing will carry.
     public var directoryID: Int?
+    /// Seconds since 1970; 0 when unavailable.
+    public var created: Double
+    public var modified: Double
+    public var accessed: Double
+    /// Device and inode; 0 when unknown.
+    public var device: Int32
+    public var fileID: UInt64
 
-    public init(name: String, size: Int64, directoryID: Int?) {
+    public init(name: String, size: Int64, directoryID: Int?,
+                created: Double = 0, modified: Double = 0, accessed: Double = 0,
+                device: Int32 = 0, fileID: UInt64 = 0) {
         self.name = name
         self.size = size
         self.directoryID = directoryID
+        self.created = created
+        self.modified = modified
+        self.accessed = accessed
+        self.device = device
+        self.fileID = fileID
     }
 }
 
@@ -35,9 +49,26 @@ public struct ScanProgress: Sendable, Equatable {
     public init() {}
 }
 
+/// Identity of a multiply-linked file: device and inode.
+public struct HardLinkKey: Hashable, Sendable {
+    public var device: Int32
+    public var inode: UInt64
+
+    public init(device: Int32, inode: UInt64) {
+        self.device = device
+        self.inode = inode
+    }
+}
+
 public struct ScanOptions: Sendable {
     /// Absolute paths never descended into or listed.
     public var excludedPaths: Set<String> = []
     public var maxConcurrency: Int = 8
+    /// Also exclude the home `.Trash` and the volume `.Trashes` folders.
+    public var excludesTrash = true
+    /// Home directory used for `.Trash`; nil means the current user's.
+    public var homeDirectory: String?
+    /// Hard links already counted elsewhere; they seed the seen-set so a sub-scan doesn't count them again.
+    public var knownHardLinks: Set<HardLinkKey> = []
     public init() {}
 }

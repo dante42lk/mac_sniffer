@@ -212,4 +212,99 @@ private func node(_ from: FileNode, _ relative: String) -> FileNode? {
         let start = try #require(cancelledAt)
         #expect(clock.now - start < .seconds(2))
     }
+
+    @Test func timesAndIdentityMatchLstat() async throws {
+        let t = try TempTree()
+        defer { t.remove() }
+        try t.file("sub/f.bin", bytes: 1_000)
+        var times = [timeval(tv_sec: 1_500_000_000, tv_usec: 0), timeval(tv_sec: 1_600_000_000, tv_usec: 0)]
+        #expect(utimes(t.path("sub/f.bin"), &times) == 0)
+        let r = await scan(t.root)
+        let f = try #require(node(r.root, "sub/f.bin"))
+        #expect(f.modified == 1_600_000_000)
+        #expect(f.created > 0)
+        #expect(f.accessed > 0)
+        for relative in ["sub/f.bin", "sub", ""] {
+            var st = stat()
+            #expect(lstat(t.path(relative), &st) == 0)
+            let n = try #require(node(r.root, relative))
+            #expect(n.device == st.st_dev)
+            #expect(n.fileID == UInt64(st.st_ino))
+            #expect(n.modified > 0)
+        }
+        #expect(r.root.created > 0)
+    }
+
+    @Test func unreadableCountAggregatesAndDecreases() async throws {
+        let t = try TempTree()
+        try t.file("a/locked/inside.bin", bytes: 5_000)
+        try t.file("b/ok.bin", bytes: 5_000)
+        chmod(t.path("a/locked"), 0o000)
+        defer {
+            chmod(t.path("a/locked"), 0o755)
+            t.remove()
+        }
+        let r = await scan(t.root)
+        let a = try #require(node(r.root, "a"))
+        let locked = try #require(node(r.root, "a/locked"))
+        #expect(locked.unreadableCount == 1)
+        #expect(a.unreadableCount == 1)
+        #expect(r.root.unreadableCount == 1)
+        #expect(node(r.root, "b")?.unreadableCount == 0)
+        locked.removeFromParent()
+        #expect(a.unreadableCount == 0)
+        #expect(r.root.unreadableCount == 0)
+    }
+
+    @Test func homeTrashIsExcludedOnlyWhenEnabled() async throws {
+        let t = try TempTree()
+        defer { t.remove() }
+        try t.file(".Trash/junk.bin", bytes: 8_000)
+        try t.file("keep.bin", bytes: 8_000)
+        var options = ScanOptions()
+        options.homeDirectory = t.root.path
+        let on = await scan(t.root, options: options)
+        #expect(node(on.root, ".Trash") == nil)
+        #expect(on.root.size == t.allocated("keep.bin"))
+        options.excludesTrash = false
+        let off = await scan(t.root, options: options)
+        #expect(node(off.root, ".Trash/junk.bin") != nil)
+        #expect(off.root.size == t.allocated("keep.bin") + t.allocated(".Trash/junk.bin"))
+    }
+
+    @Test func knownHardLinkIsNotCountedAgain() async throws {
+        let t = try TempTree()
+        defer { t.remove() }
+        try t.file("orig.bin", bytes: 20_000)
+        #expect(link(t.path("orig.bin"), t.path("link.bin")) == 0)
+        let first = DiskScanner(root: t.root)
+        for await _ in first.listings() {}
+        let seen = first.seenHardLinks()
+        #expect(seen.count == 1)
+        var st = stat()
+        lstat(t.path("orig.bin"), &st)
+        #expect(seen.contains(HardLinkKey(device: st.st_dev, inode: UInt64(st.st_ino))))
+
+        var options = ScanOptions()
+        options.knownHardLinks = seen
+        let r = await scan(t.root, options: options)
+        #expect(r.root.size == 0)
+        #expect(r.root.fileCount == 2)
+    }
+
+    @Test func subtreeBuilderCreatesDetachedNamedRoot() async throws {
+        let t = try TempTree()
+        defer { t.remove() }
+        try t.file("sub/f.bin", bytes: 3_000)
+        let scanner = DiskScanner(root: URL(fileURLWithPath: t.path("sub")))
+        let builder = ScanTreeBuilder(subtreeRootPath: t.path("sub"))
+        for await batch in scanner.listings() { builder.apply(batch) }
+        #expect(builder.root.name == "sub")
+        #expect(builder.root.parent == nil)
+        #expect(builder.root.fileID != 0)
+        let host = FileNode(name: t.root.path, isDirectory: true)
+        host.addChild(builder.root)
+        #expect(host.size == t.allocated("sub/f.bin"))
+        #expect(builder.root.path == t.path("sub"))
+    }
 }

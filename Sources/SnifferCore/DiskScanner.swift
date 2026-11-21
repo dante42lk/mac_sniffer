@@ -18,11 +18,6 @@ public final class DiskScanner: Sendable {
         let path: String
     }
 
-    private struct InodeKey: Hashable, Sendable {
-        let device: dev_t
-        let inode: UInt64
-    }
-
     private struct State: Sendable {
         var continuation: AsyncStream<[DirectoryListing]>.Continuation?
         var started = false
@@ -61,7 +56,7 @@ public final class DiskScanner: Sendable {
     private let maxConcurrency: Int
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let nextID = OSAllocatedUnfairLock(initialState: 1)
-    private let seenHardLinks = OSAllocatedUnfairLock(initialState: Set<InodeKey>())
+    private let hardLinks: OSAllocatedUnfairLock<Set<HardLinkKey>>
 
     public init(root: URL, options: ScanOptions = ScanOptions()) {
         let rootPath = DiskScanner.normalize(root.path)
@@ -72,12 +67,23 @@ public final class DiskScanner: Sendable {
         var excluded = options.excludedPaths
         var st = stat()
         if stat(rootPath, &st) == 0 { devices.append(st.st_dev) }
+        if options.excludesTrash {
+            let home = options.homeDirectory ?? NSHomeDirectory()
+            excluded.insert(DiskScanner.normalize(home) + "/.Trash")
+            if rootPath == "/" {
+                excluded.insert("/.Trashes")
+                excluded.insert("/System/Volumes/Data/.Trashes")
+            } else if DiskScanner.isMountPoint(rootPath, rootDevice: st.st_dev) {
+                excluded.insert(rootPath + "/.Trashes")
+            }
+        }
         if rootPath == "/" {
             // User data lives on the Data volume, firmlinked into `/`; count it once via the firmlinks.
             if stat("/System/Volumes/Data", &st) == 0 { devices.append(st.st_dev) }
             excluded.insert("/System/Volumes")
         }
         allowedDevices = devices
+        hardLinks = OSAllocatedUnfairLock(initialState: options.knownHardLinks)
 
         var byParent: [String: Set<String>] = [:]
         for path in excluded {
@@ -88,6 +94,9 @@ public final class DiskScanner: Sendable {
         }
         excludedNames = byParent
     }
+
+    /// Hard links counted so far (including `ScanOptions.knownHardLinks`). Call after the stream finishes.
+    public func seenHardLinks() -> Set<HardLinkKey> { hardLinks.withLock { $0 } }
 
     /// Batches of listings; the root's listing (id 0) is in the first batch. A parent's listing is
     /// always delivered before any of its children's. Finishes when the walk completes or after cancel().
@@ -185,7 +194,8 @@ public final class DiskScanner: Sendable {
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.commonattr = attrgroup_t(bitPattern: Int32(truncatingIfNeeded: ATTR_CMN_RETURNED_ATTRS))
             | attrgroup_t(ATTR_CMN_ERROR) | attrgroup_t(ATTR_CMN_NAME) | attrgroup_t(ATTR_CMN_DEVID)
-            | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_FILEID)
+            | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_CRTIME) | attrgroup_t(ATTR_CMN_MODTIME)
+            | attrgroup_t(ATTR_CMN_ACCTIME) | attrgroup_t(ATTR_CMN_FILEID)
         request.dirattr = attrgroup_t(ATTR_DIR_MOUNTSTATUS)
         request.fileattr = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_ALLOCSIZE)
 
@@ -222,14 +232,14 @@ public final class DiskScanner: Sendable {
                     }
                     childIndices.append(entries.count)
                     childPaths.append(path)
-                    entries.append(ScannedEntry(name: entry.name, size: 0, directoryID: nil))
+                    entries.append(entry.scanned(size: 0))
                 } else {
                     var size = entry.allocatedSize
                     if entry.isRegular && entry.linkCount > 1 {
-                        let key = InodeKey(device: entry.device, inode: entry.fileID)
-                        if !seenHardLinks.withLock({ $0.insert(key).inserted }) { size = 0 }
+                        let key = HardLinkKey(device: entry.device, inode: entry.fileID)
+                        if !hardLinks.withLock({ $0.insert(key).inserted }) { size = 0 }
                     }
-                    entries.append(ScannedEntry(name: entry.name, size: size, directoryID: nil))
+                    entries.append(entry.scanned(size: size))
                 }
             }
         }
@@ -258,6 +268,14 @@ public final class DiskScanner: Sendable {
         var mountStatus: UInt32
         var linkCount: UInt32
         var allocatedSize: Int64
+        var created = 0.0
+        var modified = 0.0
+        var accessed = 0.0
+
+        func scanned(size: Int64) -> ScannedEntry {
+            ScannedEntry(name: name, size: size, directoryID: nil, created: created, modified: modified,
+                         accessed: accessed, device: device, fileID: fileID)
+        }
 
         var isDirectory: Bool { objectType == VDIR.rawValue }
         var isRegular: Bool { objectType == VREG.rawValue }
@@ -303,6 +321,18 @@ public final class DiskScanner: Sendable {
         } else {
             return nil
         }
+        if common & attrgroup_t(ATTR_CMN_CRTIME) != 0 {
+            entry.created = DiskScanner.seconds(field)
+            field += MemoryLayout<timespec>.size
+        }
+        if common & attrgroup_t(ATTR_CMN_MODTIME) != 0 {
+            entry.modified = DiskScanner.seconds(field)
+            field += MemoryLayout<timespec>.size
+        }
+        if common & attrgroup_t(ATTR_CMN_ACCTIME) != 0 {
+            entry.accessed = DiskScanner.seconds(field)
+            field += MemoryLayout<timespec>.size
+        }
         if common & attrgroup_t(ATTR_CMN_FILEID) != 0 {
             entry.fileID = field.loadUnaligned(as: UInt64.self)
             field += 8
@@ -322,6 +352,17 @@ public final class DiskScanner: Sendable {
     }
 
     // MARK: - Helpers
+
+    private static func seconds(_ field: UnsafeRawPointer) -> Double {
+        ScanTreeBuilder.seconds(field.loadUnaligned(as: timespec.self))
+    }
+
+    /// True if `path` is on a different device than its parent directory.
+    private static func isMountPoint(_ path: String, rootDevice: dev_t) -> Bool {
+        var st = stat()
+        guard stat(path + "/..", &st) == 0 else { return false }
+        return st.st_dev != rootDevice
+    }
 
     private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 
