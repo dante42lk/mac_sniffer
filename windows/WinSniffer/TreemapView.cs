@@ -73,7 +73,7 @@ internal static class TreemapLayout
                         continue;
 
                     var node = children[index];
-                    bool expanded = depth + 1 < levels && node.Children.Count > 0 &&
+                    bool expanded = depth + 1 < levels && node.IsDirectory && node.Children.Count > 0 &&
                         cell.Width >= 64 && cell.Height >= 55;
                     var tile = new MapCell(node, cell, depth, expanded);
                     cells.Add(tile);
@@ -374,7 +374,28 @@ internal sealed class TreemapView : Control
     private static Size MeasureLabel(Graphics graphics, string text, Font font) =>
         TextRenderer.MeasureText(graphics, text, font, Size.Empty, LabelFlags & ~TextFormatFlags.EndEllipsis);
 
-    private ScanNode? Hit(Point point) => cells.LastOrDefault(cell => cell.Bounds.Contains(point))?.Node;
+    private ScanNode? Hit(Point point)
+    {
+        for (int index = cells.Count - 1; index >= 0; index--)
+        {
+            if (cells[index].Bounds.Contains(point))
+                return cells[index].Node;
+        }
+        return null;
+    }
+
+    private void InvalidateTile(ScanNode? node)
+    {
+        if (node is null)
+            return;
+        foreach (var cell in cells)
+        {
+            if (cell.Node != node)
+                continue;
+            Invalidate(cell.Bounds);
+            return;
+        }
+    }
 
     public static string Describe(ScanNode node) =>
         $"{node.FullPath}\n{ScanNode.FormatSize(node.Bytes)} allocated" +
@@ -419,6 +440,7 @@ internal sealed class TreemapView : Control
         // Live snapshots replace the nodes even when the cursor is still over the same path.
         bool sameItem = changed && !moved && node is not null && hovered is not null &&
             string.Equals(node.FullPath, hovered.FullPath, StringComparison.Ordinal);
+        var previous = hovered;
         hovered = node;
         if (!sameItem)
         {
@@ -427,7 +449,10 @@ internal sealed class TreemapView : Control
                 tooltipTimer.Start();
         }
         if (changed)
-            Invalidate();
+        {
+            InvalidateTile(previous);
+            InvalidateTile(node);
+        }
     }
 
     private void ShowIdleTooltip()
@@ -454,9 +479,11 @@ internal sealed class TreemapView : Control
     {
         if (selected == node)
             return;
+        var previous = selected;
         selected = node;
         SelectionChanged?.Invoke(node);
-        Invalidate();
+        InvalidateTile(previous);
+        InvalidateTile(node);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)

@@ -70,6 +70,7 @@ internal static class Program
                 .All(pair => !pair.left.Bounds.IntersectsWith(pair.right.Bounds)), "Sibling tiles do not overlap");
             CheckLiveTreemap(fixture, bounds);
             CheckIncrementalChanges(fixture);
+            CheckWideFolder(fixture);
 
             if (args.Contains("--recycle"))
             {
@@ -173,6 +174,31 @@ internal static class Program
         frame.Bytes = 950;
         Require(cells.Single(cell => cell.Node.Name == "frame.png").Node.Bytes == 750,
             "Progress uses copies of the worker's mutable nodes");
+    }
+
+    private static void CheckWideFolder(string path)
+    {
+        var root = new ScanNode("wide", null, true, path);
+        for (int index = 0; index < 1000; index++)
+            root.Children.Add(new ScanNode($"file-{index}", root, false) { Bytes = index % 30 });
+        var active = new ScanNode("active", root, true);
+        root.Children.Add(active);
+        var expected = root.Children.Where(node => node != active).OrderByDescending(node => node.Bytes)
+            .Take(179).Select(node => node.Name).Append(active.Name);
+        var progress = DiskScanner.CreateProgress(root, active, active.FullPath);
+        Require(progress.Overview.Children.Select(node => node.Name).SequenceEqual(expected),
+            "Bounded snapshot ranking keeps the same order, ties, and active branch");
+
+        DiskScanner.Sort(root);
+        var tree = new ScanTree(new ScanResult(root, false, []));
+        var last = tree.FindChild(root, "file-999");
+        Require(last is not null && tree.Remove(last) && tree.FindChild(root, last.Name) is null,
+            "The wide-folder index reflects removals");
+        var replacement = new ScanNode("file-999", null, false, Path.Combine(path, "file-999")) { Bytes = 400 };
+        Require(tree.Add(root, new ScanResult(replacement, false, [])) && tree.FindChild(root, "file-999") == replacement,
+            "The wide-folder index reflects additions before sorting");
+        tree.SortChanges();
+        Require(root.Children[0] == replacement, "Batch sorting keeps the largest entries first");
     }
 
     private static void Require(bool condition, string check)

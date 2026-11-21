@@ -11,6 +11,7 @@ internal sealed class FolderChanges : IDisposable
     private int pendingCount;
     private int failed;
     public bool Failed => Volatile.Read(ref failed) != 0;
+    public bool HasChanges => Volatile.Read(ref pendingCount) > 0;
     public CancellationToken Token { get; }
 
     public FolderChanges(string path)

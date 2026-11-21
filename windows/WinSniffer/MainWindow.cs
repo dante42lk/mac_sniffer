@@ -388,15 +388,18 @@ internal sealed class MainWindow : Form
             ReportWatcherUnavailable();
             return;
         }
-        if (readingWatcher == watcher)
+        if (readingWatcher == watcher || !watcher.HasChanges)
             return;
-        var requests = new List<(string Path, ScanNode Parent, ScanNode? Previous)>();
+        var requests = new List<(string Path, string Name, ScanNode Parent, ScanNode? Previous)>();
         var rootPath = liveTree.Root.FullPath;
         foreach (string path in watcher.TakePaths(32))
         {
             if (Path.GetDirectoryName(path) is { } parentPath &&
                 liveTree.Find(parentPath) is { IsDirectory: true, Skipped: false } parent)
-                requests.Add((path, parent, liveTree.Find(path)));
+            {
+                string name = Path.GetFileName(path);
+                requests.Add((path, name, parent, liveTree.FindChild(parent, name)));
+            }
         }
         if (requests.Count == 0)
             return;
@@ -406,13 +409,13 @@ internal sealed class MainWindow : Form
         {
             var updates = await Task.Run(() =>
             {
-                var results = new List<(string Path, ScanNode Parent, ScanNode? Previous, ScanResult? Item)>();
+                var results = new List<(string Path, string Name, ScanNode Parent, ScanNode? Previous, ScanResult? Item)>();
                 foreach (var request in requests)
                 {
                     try
                     {
                         var item = DiskScanner.ReadItem(request.Path, rootPath, watcher.Token);
-                        results.Add((request.Path, request.Parent, request.Previous, item));
+                        results.Add((request.Path, request.Name, request.Parent, request.Previous, item));
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
                     {
@@ -428,7 +431,7 @@ internal sealed class MainWindow : Form
             foreach (var update in updates)
             {
                 if (watcher.HasPending(update.Path) || !liveTree.Contains(update.Parent) ||
-                    liveTree.Find(update.Path) != update.Previous)
+                    liveTree.FindChild(update.Parent, update.Name) != update.Previous)
                     continue;
                 if (update.Previous is { } previous)
                     modified |= liveTree.Remove(previous);
@@ -451,6 +454,7 @@ internal sealed class MainWindow : Form
     private void RefreshTree()
     {
         var liveTree = tree!;
+        liveTree.SortChanges();
         var priorFolder = current;
         while (current is { } node && !liveTree.Contains(node))
             current = node.Parent;
