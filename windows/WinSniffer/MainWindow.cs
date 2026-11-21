@@ -17,19 +17,20 @@ internal sealed class MainWindow : Form
     private readonly Button back = Button("Back");
     private readonly Button forward = Button("Forward");
     private readonly Button up = Button("Up");
+    private readonly FlowLayoutPanel toolbar = Row(new Padding(12, 6, 12, 6));
     private readonly FlowLayoutPanel breadcrumbs = Row();
     private readonly TextBox filter = new()
     {
         PlaceholderText = "Highlight by name",
         AccessibleName = "Highlight tiles by name",
         Width = 172,
-        Margin = new Padding(4, 7, 8, 0),
+        Margin = new Padding(4, 0, 8, 0),
         BackColor = TreemapView.Surface,
         ForeColor = TextColor
     };
     private readonly NumericUpDown depth = new()
     {
-        Minimum = 1, Maximum = 6, Value = 2, Width = 44, Margin = new Padding(2, 7, 0, 0),
+        Minimum = 1, Maximum = 6, Value = 2, Width = 44, Margin = new Padding(2, 0, 0, 0),
         AccessibleName = "Treemap depth", BackColor = TreemapView.Surface, ForeColor = TextColor
     };
     private readonly Label summary = Label(dock: DockStyle.Fill);
@@ -62,47 +63,44 @@ internal sealed class MainWindow : Form
         ForeColor = TextColor;
         KeyPreview = true;
 
-        var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
+        var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
         body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        body.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         body.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        var toolbar = Row(new Padding(16, 10, 12, 6));
         var title = Label("WinSniffer");
         title.Font = new Font("Segoe UI Semibold", 15);
         title.ForeColor = Accent;
-        title.Margin = new Padding(0, 2, 22, 0);
-        toolbar.Controls.AddRange([title, open, drive, refresh, stop]);
+        title.Margin = new Padding(0, 0, 14, 0);
+        back.Margin = new Padding(8, 2, 6, 1);
 
-        var navigation = Row(new Padding(16, 0, 12, 5));
         var depthLabel = Label("Depth");
-        depthLabel.Margin = new Padding(7, 7, 0, 0);
-        navigation.Controls.AddRange([back, forward, up, filter, depthLabel, depth]);
-        var pathRow = new TableLayoutPanel
-        {
-            Margin = Padding.Empty, ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill,
-            Padding = new Padding(16, 2, 13, 4)
-        };
-        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        pathRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        depthLabel.Margin = new Padding(3, 0, 0, 0);
+        depthLabel.Anchor = depth.Anchor = AnchorStyles.Left;
+        var depthGroup = Row();
+        depthGroup.Dock = DockStyle.None;
+        depthGroup.WrapContents = false;
+        depthGroup.Controls.AddRange([depthLabel, depth]);
         breadcrumbs.AutoSize = false;
         breadcrumbs.AutoScroll = true;
         breadcrumbs.WrapContents = false;
-        breadcrumbs.Dock = DockStyle.Fill;
+        breadcrumbs.Dock = DockStyle.None;
+        breadcrumbs.Margin = new Padding(8, 0, 0, 0);
+        toolbar.Controls.AddRange([title, open, drive, refresh, stop, back, forward, up, filter, depthGroup, breadcrumbs]);
+        foreach (Control control in toolbar.Controls)
+            control.Anchor = AnchorStyles.Left;
+
         free.TextAlign = ContentAlignment.MiddleRight;
         free.ForeColor = Muted;
-        pathRow.Controls.Add(breadcrumbs, 0, 0);
-        pathRow.Controls.Add(free, 1, 0);
+        free.Margin = new Padding(12, 0, 0, 0);
 
         var status = new TableLayoutPanel
         {
-            ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty,
-            Padding = new Padding(16, 0, 16, 0)
+            ColumnCount = 3, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty,
+            Padding = new Padding(12, 0, 12, 0)
         };
         status.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
         status.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
+        status.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         status.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         summary.AutoSize = false;
         summary.AutoEllipsis = true;
@@ -113,12 +111,11 @@ internal sealed class MainWindow : Form
         activity.ForeColor = Muted;
         status.Controls.Add(summary, 0, 0);
         status.Controls.Add(activity, 1, 0);
+        status.Controls.Add(free, 2, 0);
 
         body.Controls.Add(toolbar, 0, 0);
-        body.Controls.Add(navigation, 0, 1);
-        body.Controls.Add(pathRow, 0, 2);
-        body.Controls.Add(map, 0, 3);
-        body.Controls.Add(status, 0, 4);
+        body.Controls.Add(map, 0, 1);
+        body.Controls.Add(status, 0, 2);
         Controls.Add(body);
 
         open.Click += (_, _) => PickFolder();
@@ -148,15 +145,54 @@ internal sealed class MainWindow : Form
                 open.Focus();
         };
         DpiChanged += (_, _) => BeginInvoke(SizeChrome);
+        ClientSizeChanged += (_, _) => FitBreadcrumbs();
         UpdateNavigation();
 
         void SizeChrome()
         {
-            body.RowStyles[2].Height = Math.Max(Font.Height * 2 + SystemInformation.HorizontalScrollBarHeight,
-                Font.Height + pathRow.Padding.Vertical);
-            body.RowStyles[4].Height = Font.Height + 14;
+            body.RowStyles[2].Height = Font.Height + 14;
             filter.Width = TextRenderer.MeasureText("Highlight by name", filter.Font).Width + 20;
             depth.Width = TextRenderer.MeasureText("00", depth.Font).Width + 25;
+            FitBreadcrumbs();
+        }
+    }
+
+    private void FitBreadcrumbs()
+    {
+        breadcrumbs.Visible = breadcrumbs.Controls.Count > 0;
+        if (breadcrumbs.Controls.Count == 0)
+            return;
+
+        int available = Math.Max(1, ClientSize.Width - toolbar.Padding.Horizontal);
+        int used = 0;
+        foreach (Control control in toolbar.Controls)
+        {
+            if (control == breadcrumbs)
+                break;
+            int width = OuterSize(control).Width;
+            used = used + width > available ? width : used + width;
+        }
+
+        int pathWidth = Math.Max(0, available - used - breadcrumbs.Margin.Horizontal);
+        int smallestPath = TextRenderer.MeasureText("C:\\", Font).Width + 24;
+        if (pathWidth < smallestPath)
+            pathWidth = Math.Max(1, available - breadcrumbs.Margin.Horizontal);
+
+        var sizes = breadcrumbs.Controls.Cast<Control>().Select(OuterSize).ToArray();
+        int pathHeight = sizes.Max(size => size.Height);
+        if (sizes.Sum(size => size.Width) > pathWidth)
+            pathHeight += SystemInformation.HorizontalScrollBarHeight;
+
+        breadcrumbs.Size = new Size(pathWidth, pathHeight);
+        breadcrumbs.ScrollControlIntoView(breadcrumbs.Controls[^1]);
+
+        static Size OuterSize(Control control)
+        {
+            // Edit controls size their height to the font but keep the width assigned by SizeChrome.
+            Size size = control.AutoSize && control is not (TextBox or NumericUpDown)
+                ? control.GetPreferredSize(Size.Empty)
+                : control.Size;
+            return size + control.Margin.Size;
         }
     }
 
@@ -175,7 +211,8 @@ internal sealed class MainWindow : Form
 
     private static FlowLayoutPanel Row(Padding padding = default) => new()
     {
-        AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = padding
+        AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = padding
     };
 
     private static Label Label(string text = "", DockStyle dock = DockStyle.None) => new()
@@ -362,8 +399,7 @@ internal sealed class MainWindow : Form
             tips.SetToolTip(button, part.FullPath);
         }
         breadcrumbs.ResumeLayout(true);
-        if (breadcrumbs.Controls.Count > 0)
-            breadcrumbs.ScrollControlIntoView(breadcrumbs.Controls[^1]);
+        FitBreadcrumbs();
     }
 
     private void UpdateSummary(ScanNode? node)

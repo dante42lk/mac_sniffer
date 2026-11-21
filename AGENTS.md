@@ -21,13 +21,14 @@ This repository contains native disk-usage viewers. Use this inventory when port
 - Windows uses iterative depth-first enumeration, Windows file handles for allocation metadata, and compression information for sparse and compressed files. It skips reparse points, including junctions, mounted folders, symlinks, and cloud placeholders. It marks unreadable entries, including failed metadata reads, and preserves successfully scanned siblings. A pre-cancelled scan leaves the root unread.
 - Windows publishes copies of the available tree about every 250 ms. The UI takes the newest copy without sharing the worker's mutable nodes. Copies preserve nesting through six levels and favor the active branch when applying per-folder and total node limits. A folder can show its children as soon as they have been discovered and fit in the currently chosen depth and rectangle. An omitted or tiny tile can become visible at a larger zoom level or when the final scan tree arrives.
 - macOS reports unreadable folder counts, checks Full Disk Access when the window becomes active, offers a dismissible System Settings link, and offers a rescan if access was granted after unreadable folders were encountered. Windows reports unavailable entries and has no equivalent permission prompt.
-- macOS refreshes available and total volume capacity and reports bytes moved to Trash. Windows refreshes available space asynchronously and shows an unavailable state when the OS cannot report it. Recycle Bin and Trash contents can continue occupying space until emptied.
+- macOS refreshes available and total volume capacity and reports bytes moved to Trash. Windows refreshes available space asynchronously in the lower-right status bar and shows an unavailable state when the OS cannot report it. Recycle Bin and Trash contents can continue occupying space until emptied.
 
 ## UI and interaction
 
 | Feature | macOS | Windows |
 | --- | --- | --- |
 | Start a scan | Choose Folder, Scan Disk `/`, Home | Open folder, Scan drive menu, or start `WinSniffer.exe <path>` |
+| Toolbar layout | Native toolbar above a separate breadcrumb bar | Scan controls, navigation, name field, depth, and breadcrumbs share one row when room allows. Controls wrap at narrow widths and long breadcrumb paths scroll horizontally. |
 | During a scan | Cancel and replace the running scan, or Stop. Navigation remains available while batches arrive. | Open, Scan drive, Rescan, navigation, and tile actions wait until the current scan finishes or stops. Depth, highlighting, and pointer feedback remain usable. |
 | Zoom | Double-click folder, or double-click a file to zoom into its parent | Double-click a folder, select an eligible folder and press Enter, or choose Open in treemap |
 | History and path | Back, Forward, Up, and clickable scrolling breadcrumbs. Fresh scans start at the root. History skips deleted nodes. | Back, Forward, Up, and clickable scrolling breadcrumbs. Rescan restores the prior folder or nearest surviving ancestor using exact names and starts a new history. |
