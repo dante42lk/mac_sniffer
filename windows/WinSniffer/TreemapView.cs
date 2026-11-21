@@ -1,0 +1,311 @@
+using System.Drawing.Drawing2D;
+
+namespace WinSniffer;
+
+internal record MapCell(ScanNode Node, Rectangle Bounds, int Depth, bool Expanded)
+{
+    public int HeaderHeight => Expanded ? 29 : Bounds.Height;
+}
+
+internal static class TreemapLayout
+{
+    public static List<MapCell> Build(ScanNode root, Rectangle bounds, int levels)
+    {
+        var cells = new List<MapCell>();
+        Place(root, bounds, 0);
+        return cells;
+
+        void Place(ScanNode folder, RectangleF area, int depth)
+        {
+            if (folder.Children.Count == 0 || area.Width < 6 || area.Height < 6)
+                return;
+
+            const int siblingLimit = 1000;
+            var children = folder.Children.Take(siblingLimit)
+                .Where(node => node.Bytes > 0 || node.IsDirectory || node.Unreadable || node.Skipped ||
+                    folder.Children.Count <= 45)
+                .ToArray();
+            if (children.Length == 0)
+                return;
+
+            // Reserve a small share for empty and unavailable entries so they remain discoverable.
+            int emptyCount = children.Count(node => node.Bytes == 0);
+            double emptyWeight = folder.Bytes == 0 || emptyCount == 0 ? 1 : folder.Bytes * 0.07 / emptyCount;
+            double scale = (double)area.Width * area.Height /
+                (Math.Max((double)folder.Bytes, children.Sum(node => (double)node.Bytes)) + emptyCount * emptyWeight);
+            double[] sizes = children.Select(node => (node.Bytes == 0 ? emptyWeight : node.Bytes) * scale).ToArray();
+
+            for (int start = 0; start < children.Length && cells.Count < 3500;)
+            {
+                if (area.Width < 1 || area.Height < 1)
+                    break;
+
+                bool vertical = area.Width >= area.Height;
+                double edge = vertical ? area.Height : area.Width;
+                int end = start + 1;
+                double sum = sizes[start];
+                double min = sum, max = sum;
+                while (end < sizes.Length)
+                {
+                    double next = sizes[end];
+                    double nextMin = Math.Min(min, next), nextMax = Math.Max(max, next);
+                    if (Aspect(sum + next, nextMin, nextMax, edge) > Aspect(sum, min, max, edge))
+                        break;
+                    sum += next;
+                    min = nextMin;
+                    max = nextMax;
+                    end++;
+                }
+
+                float strip = (float)(sum / edge);
+                float offset = vertical ? area.Top : area.Left;
+                for (int index = start; index < end && cells.Count < 3500; index++)
+                {
+                    float length = (float)(sizes[index] / strip);
+                    var rectangle = vertical ? new RectangleF(area.Left, offset, strip, length)
+                                             : new RectangleF(offset, area.Top, length, strip);
+                    offset += length;
+                    rectangle = RectangleF.Intersect(rectangle, area);
+                    var cell = Rectangle.Truncate(rectangle);
+                    cell.Width -= 2;
+                    cell.Height -= 2;
+                    if (cell.Width < 3 || cell.Height < 3)
+                        continue;
+
+                    var node = children[index];
+                    bool expanded = depth + 1 < levels && node.Children.Count > 0 &&
+                        cell.Width >= 94 && cell.Height >= 68;
+                    cells.Add(new MapCell(node, cell, depth, expanded));
+                    if (expanded)
+                        Place(node, new RectangleF(cell.X + 5, cell.Y + 29, cell.Width - 8, cell.Height - 32), depth + 1);
+                }
+
+                area = vertical
+                    ? RectangleF.FromLTRB(area.Left + strip, area.Top, area.Right, area.Bottom)
+                    : RectangleF.FromLTRB(area.Left, area.Top + strip, area.Right, area.Bottom);
+                start = end;
+            }
+        }
+    }
+
+    private static double Aspect(double total, double min, double max, double side)
+    {
+        double ratio = total * total / (side * side);
+        return Math.Max(max / ratio, ratio / min);
+    }
+}
+
+internal sealed class TreemapView : Control
+{
+    private readonly ToolTip tooltip = new() { InitialDelay = 350, AutoPopDelay = 19000 };
+    private List<MapCell> cells = [];
+    private ScanNode? root;
+    private ScanNode? hovered;
+    private ScanNode? selected;
+    private string filter = "";
+    private int levels = 2;
+    private bool scanning;
+    private readonly Font titleFont = new("Segoe UI Semibold", 9);
+    private readonly Font detailFont = new("Segoe UI", 8);
+
+    public event Action<ScanNode>? ZoomRequested;
+    public event Action<ScanNode, Point>? MenuRequested;
+    public event Action<ScanNode?>? SelectionChanged;
+    public static readonly Color Surface = Color.FromArgb(22, 27, 36);
+
+    public TreemapView()
+    {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        BackColor = Surface;
+        TabStop = true;
+        AccessibleName = "Disk usage treemap";
+        AccessibleDescription = "Use the arrow keys to select a tile, Enter to open a folder, and Shift+F10 for actions.";
+    }
+
+    public void Display(ScanNode? node, int depth, string query, bool isScanning)
+    {
+        bool rebuild = root != node || levels != depth;
+        if (root != node)
+        {
+            FocusTile(null);
+            Hover(null);
+        }
+        root = node;
+        levels = depth;
+        filter = query;
+        scanning = isScanning;
+        if (rebuild)
+            Rebuild();
+        Invalidate();
+    }
+
+    private void Rebuild()
+    {
+        var area = Rectangle.Inflate(ClientRectangle, -9, -9);
+        cells = root is null ? [] : TreemapLayout.Build(root, area, levels);
+        if (selected is not null && !cells.Any(cell => cell.Node == selected))
+            FocusTile(null);
+        Hover(null);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        Rebuild();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (cells.Count == 0)
+        {
+            string empty = scanning ? "Reading files…" : root switch
+            {
+                null => "Choose a folder or drive to begin",
+                { Skipped: true } => "Links and mounted folders are skipped",
+                { Unreadable: true } => "Windows denied access or could not read this folder",
+                _ => "This folder has no items to display"
+            };
+            TextRenderer.DrawText(e.Graphics, empty, Font, ClientRectangle, Color.FromArgb(191, 204, 221),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            return;
+        }
+
+        foreach (var cell in cells)
+        {
+            bool dim = filter.Length > 0 && !cell.Node.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
+            Color fill = dim ? Color.FromArgb(39, 48, 61)
+                : cell.Node.Unreadable || cell.Node.Skipped ? Color.FromArgb(92, 77, 103)
+                : cell.Node.IsDirectory ? Color.FromArgb(140 - cell.Depth * 9, 86 - cell.Depth * 5, 56)
+                : Color.FromArgb(47, 91 - cell.Depth * 5, 130 - cell.Depth * 6);
+            using var brush = new SolidBrush(fill);
+            e.Graphics.FillRectangle(brush, cell.Bounds);
+            if (cell.Node.Unreadable || cell.Node.Skipped)
+            {
+                using var pattern = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(30, Color.White),
+                    Color.Transparent);
+                e.Graphics.FillRectangle(pattern, cell.Bounds);
+            }
+            DrawLabel(e.Graphics, cell, dim);
+        }
+
+        foreach (var cell in cells.Where(cell => cell.Node == hovered || cell.Node == selected))
+        {
+            using var pen = new Pen(cell.Node == selected ? Color.FromArgb(253, 211, 138) : Color.White, 2)
+                { Alignment = PenAlignment.Inset };
+            e.Graphics.DrawRectangle(pen, cell.Bounds);
+        }
+    }
+
+    private void DrawLabel(Graphics graphics, MapCell cell, bool dim)
+    {
+        if (cell.Bounds.Width < 28 || cell.HeaderHeight < 18)
+            return;
+
+        const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
+            TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
+        var label = new Rectangle(cell.Bounds.X + 5, cell.Bounds.Y + 1, cell.Bounds.Width - 10, 23);
+        Color foreground = dim ? Color.FromArgb(161, 171, 186) : Color.FromArgb(251, 247, 241);
+        string size = cell.Node.Unreadable ? "Unreadable" : cell.Node.Skipped ? "Skipped" :
+            ScanNode.FormatSize(cell.Node.Bytes);
+        if (cell.Expanded && label.Width >= 132)
+        {
+            int sizeWidth = TextRenderer.MeasureText(graphics, size, detailFont).Width + 8;
+            TextRenderer.DrawText(graphics, size, detailFont,
+                new Rectangle(label.Right - sizeWidth, label.Y, sizeWidth, label.Height),
+                foreground, flags | TextFormatFlags.Right);
+            label.Width -= sizeWidth;
+        }
+        TextRenderer.DrawText(graphics, cell.Node.Name, titleFont, label, foreground, flags);
+        if (!cell.Expanded && cell.Bounds.Height >= 44)
+        {
+            label.Y += 20;
+            TextRenderer.DrawText(graphics, size, detailFont, label, foreground, flags);
+        }
+    }
+
+    private ScanNode? Hit(Point point) => cells.LastOrDefault(cell => cell.Bounds.Contains(point))?.Node;
+
+    public static string Describe(ScanNode node) =>
+        $"{node.FullPath}\n{ScanNode.FormatSize(node.Bytes)} allocated" +
+        (node.IsDirectory ? $" · {node.Files:N0} files" : "") +
+        (node.Skipped ? "\nLink, mount point, or cloud placeholder skipped" : "") +
+        (node.Issues > 0 ? $"\n{node.Issues:N0} unreadable" : "");
+
+    private void Hover(ScanNode? node)
+    {
+        if (hovered == node)
+            return;
+        hovered = node;
+        tooltip.SetToolTip(this, node is null ? null : Describe(node));
+        Invalidate();
+    }
+
+    private void FocusTile(ScanNode? node)
+    {
+        if (selected == node)
+            return;
+        selected = node;
+        SelectionChanged?.Invoke(node);
+        Invalidate();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) => Hover(scanning ? null : Hit(e.Location));
+    protected override void OnMouseLeave(EventArgs e) => Hover(null);
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        Focus();
+        if (scanning)
+            return;
+        var target = Hit(e.Location);
+        FocusTile(target);
+        if (e.Button == MouseButtons.Right && target is not null)
+            MenuRequested?.Invoke(target, e.Location);
+    }
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        if (!scanning && e.Button == MouseButtons.Left && Hit(e.Location) is { IsDirectory: true, Skipped: false } target)
+            ZoomRequested?.Invoke(target);
+    }
+
+    protected override bool IsInputKey(Keys keyData) => (keyData & Keys.KeyCode) is
+        Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Enter || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (scanning || cells.Count == 0)
+            return;
+
+        int index = cells.FindIndex(cell => cell.Node == selected);
+        if (e.KeyCode is Keys.Left or Keys.Right or Keys.Up or Keys.Down)
+        {
+            int step = e.KeyCode is Keys.Right or Keys.Down ? 1 : -1;
+            FocusTile(cells[index < 0 ? 0 : (index + step + cells.Count) % cells.Count].Node);
+            e.Handled = true;
+        }
+        else if (e.KeyCode == Keys.Enter && selected is { IsDirectory: true, Skipped: false } folder)
+        {
+            ZoomRequested?.Invoke(folder);
+            e.Handled = true;
+        }
+        else if ((e.KeyCode == Keys.Apps || e.Shift && e.KeyCode == Keys.F10) && index >= 0)
+        {
+            MenuRequested?.Invoke(cells[index].Node, cells[index].Bounds.Location);
+            e.Handled = true;
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            tooltip.Dispose();
+            titleFont.Dispose();
+            detailFont.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

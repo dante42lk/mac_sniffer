@@ -1,0 +1,26 @@
+# MacSniffer and WinSniffer
+
+Explore disk usage as a treemap. Scan a folder or drive, then zoom into the largest items.
+
+## Windows
+
+Download the portable ZIP for your Windows 11 PC from the [WinSniffer release](https://github.com/dante42lk/mac_sniffer/releases/latest). Choose x64 for Intel or AMD, or ARM64 for Windows on Arm. Extract the ZIP and run `WinSniffer.exe`. The executable bundles the .NET desktop runtime and is unsigned.
+
+- Pick **Open folder** or **Scan drive**. The overview and counters update during the scan. **Stop** keeps the results collected so far.
+- Double-click a folder to zoom. Use **Back**, **Forward**, **Up**, or the breadcrumb buttons to navigate. The name field highlights matching tiles, and **Depth** controls how many folder levels show at once.
+- Right-click a tile to show it in Explorer, copy its path, view its details or a text preview, or move it to the Recycle Bin. Recycling requires confirmation and refreshes the scan. It is available for items on local fixed drives supported by the Windows Recycle Bin.
+- Sizes use allocated file bytes. Hard-linked content contributes its size once per scan. Links, junctions, mount points, and other reparse points are skipped. Unreadable entries are counted and marked on the map when they fit. Very small tiles can be omitted at the current zoom level.
+
+Build and run the smoke checks from PowerShell with the .NET 10 SDK.
+
+```powershell
+dotnet build windows/WinSniffer -c Release
+dotnet run --project windows/WinSniffer.Checks -c Release
+./windows/package.ps1
+```
+
+The packaging script writes both Windows ZIPs and their SHA-256 checksums to `dist/windows-release`. To cut a release, update the project version and `windows/RELEASE_NOTES.md`, then push an annotated `windows-v<version>` tag. GitHub Actions checks and packages the tagged commit before publishing the release.
+
+## macOS
+
+The Swift app is under `Sources/MacSniffer`. Use `swift test` to run its tests and `./scripts/bundle.sh` on macOS to build the app bundle.

@@ -3,3 +3,6 @@ build/
 .swiftpm/
 .DS_Store
 .superpowers/
+/windows/**/bin/
+/windows/**/obj/
+/dist/

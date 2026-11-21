@@ -1,0 +1,53 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['windows-v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and check Windows app
+        run: dotnet run --project windows/WinSniffer.Checks -c Release
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/windows-v')
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    concurrency:
+      group: windows-release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build portable ZIPs
+        run: ./windows/package.ps1 -Tag $env:GITHUB_REF_NAME
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $archives = @(Get-ChildItem dist/windows-release/WinSniffer-*.zip | ForEach-Object FullName)
+          if ($archives.Count -ne 2) { throw "Expected x64 and ARM64 ZIPs." }
+          $assets = $archives + (Resolve-Path dist/windows-release/SHA256SUMS.txt).Path
+          gh release create $tag @assets --verify-tag --title "WinSniffer $($tag.Substring(9))" --notes-file windows/RELEASE_NOTES.md
+          exit $LASTEXITCODE
