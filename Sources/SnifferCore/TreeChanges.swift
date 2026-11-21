@@ -23,6 +23,9 @@ public enum TreeChange {
     case addFolder(parent: FileNode, path: String)
     /// A file whose allocated size changed.
     case resize(FileNode, size: Int64, times: FileTimes)
+    /// The same item (device and file id) now has a name differing only in case, as after a case-only rename
+    /// on a case-insensitive volume, where the old spelling still resolves.
+    case rename(FileNode, name: String)
 }
 
 /// Reconciles a scanned tree with changed paths by probing the disk with `lstat`. Main-actor-owned like the
@@ -34,16 +37,21 @@ public final class TreeChanges {
     /// Hard links already counted. Planning an added multiply-linked file records it here; the caller adds
     /// what a sub-scan saw.
     public var knownHardLinks: Set<HardLinkKey>
+    /// Devices additions may be on (the scanner's allowed devices); empty allows any. Keeps mounted volumes out,
+    /// as the scan does.
+    public let allowedDevices: Set<Int32>
 
     /// Child-name lookup for large directories, valid only during one `plan` call.
     private var index: [ObjectIdentifier: [String: FileNode]] = [:]
     private var planning = false
     private static let indexThreshold = 32
 
-    public init(root: FileNode, ignoredPaths: Set<String> = [], knownHardLinks: Set<HardLinkKey> = []) {
+    public init(root: FileNode, ignoredPaths: Set<String> = [], knownHardLinks: Set<HardLinkKey> = [],
+                allowedDevices: Set<Int32> = []) {
         self.root = root
         self.ignoredPaths = ignoredPaths
         self.knownHardLinks = knownHardLinks
+        self.allowedDevices = allowedDevices
     }
 
     /// The node at an absolute path, walking from the root by path components; nil if not in the tree.
@@ -114,14 +122,21 @@ public final class TreeChanges {
             if depth == components.count - 1 {
                 if let change = addition(under: node, path: path, stat: st) {
                     changes.append(change)
-                    if case .addFolder = change { covered.insert(path) }
+                    switch change {
+                    case .addFolder, .rename: covered.insert(path)
+                    default: break
+                    }
                 }
             } else {
                 // The parent is missing too: add the topmost missing folder, which covers the path.
                 let topmost = Self.join(node.path, components[depth])
                 var top = stat()
-                guard lstat(topmost, &top) == 0, (top.st_mode & S_IFMT) == S_IFDIR else { continue }
-                changes.append(.addFolder(parent: node, path: topmost))
+                guard lstat(topmost, &top) == 0, (top.st_mode & S_IFMT) == S_IFDIR, isAllowed(top) else { continue }
+                if let same = sameItem(in: node, as: top, named: components[depth]) {
+                    changes.append(.rename(same, name: components[depth]))
+                } else {
+                    changes.append(.addFolder(parent: node, path: topmost))
+                }
                 covered.insert(topmost)
             }
         }
@@ -131,7 +146,9 @@ public final class TreeChanges {
     // MARK: - Helpers
 
     private func addition(under parent: FileNode, path: String, stat st: stat) -> TreeChange? {
-        guard parent.isDirectory, !parent.isUnreadable else { return nil }
+        guard parent.isDirectory, !parent.isUnreadable, isAllowed(st) else { return nil }
+        let name = String(path[path.index(after: path.lastIndex(of: "/")!)...])
+        if let same = sameItem(in: parent, as: st, named: name) { return .rename(same, name: name) }
         if (st.st_mode & S_IFMT) == S_IFDIR { return .addFolder(parent: parent, path: path) }
         var size = Self.allocatedSize(st)
         if (st.st_mode & S_IFMT) == S_IFREG && st.st_nlink > 1 {
@@ -139,10 +156,24 @@ public final class TreeChanges {
             if !knownHardLinks.insert(key).inserted { size = 0 }
         }
         let times = Self.times(st)
-        let name = String(path[path.index(after: path.lastIndex(of: "/")!)...])
         return .addFile(parent: parent, entry: ScannedEntry(
             name: name, size: size, directoryID: nil, created: times.created, modified: times.modified,
             accessed: times.accessed, device: st.st_dev, fileID: UInt64(st.st_ino)))
+    }
+
+    private func isAllowed(_ st: stat) -> Bool {
+        allowedDevices.isEmpty || allowedDevices.contains(st.st_dev)
+    }
+
+    /// A child of `parent` that is the item `st` describes under a spelling differing only in case.
+    /// Hard links share the identity too, but their names differ by more than case.
+    private func sameItem(in parent: FileNode, as st: stat, named name: String) -> FileNode? {
+        guard st.st_ino != 0 else { return nil }
+        let isDirectory = (st.st_mode & S_IFMT) == S_IFDIR
+        return parent.children.first {
+            $0.fileID == UInt64(st.st_ino) && $0.device == st.st_dev && $0.isDirectory == isDirectory
+                && $0.name != name && $0.name.lowercased() == name.lowercased()
+        }
     }
 
     private func child(of node: FileNode, named name: String) -> FileNode? {

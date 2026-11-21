@@ -53,6 +53,11 @@ enum FullDiskAccessBannerKind: Equatable {
     private(set) var liveUpdatesStopped = false
     /// Off in tests that feed `applyWatcherEvent` directly.
     @ObservationIgnored var watchesFileSystem = true
+    /// Live changes bump `treeRevision` at most this often (a trailing bump shows the last change), so background
+    /// churn doesn't redraw the map every second. Zero bumps at once (tests).
+    @ObservationIgnored var liveRevisionInterval: Duration = .seconds(3)
+    @ObservationIgnored private var lastLiveBump: ContinuousClock.Instant?
+    @ObservationIgnored private var pendingLiveBump: Task<Void, Never>?
     /// A watcher is running on the current root.
     var isFollowingChanges: Bool { watcher != nil }
     @ObservationIgnored var trasher: any Trasher = SystemTrasher()
@@ -299,7 +304,8 @@ enum FullDiskAccessBannerKind: Equatable {
     /// Starts following the root of a scan that finished normally.
     private func startWatching(root: FileNode, scanner: DiskScanner, token: Int) {
         let excluded = scanner.excludedPaths
-        treeChanges = TreeChanges(root: root, ignoredPaths: excluded, knownHardLinks: scanner.seenHardLinks())
+        treeChanges = TreeChanges(root: root, ignoredPaths: excluded, knownHardLinks: scanner.seenHardLinks(),
+                                  allowedDevices: Set(scanner.allowedDevices))
         guard watchesFileSystem else { return }
         guard let watcher = FolderWatcher(rootPath: root.name, ignoredPaths: excluded) else {
             liveUpdatesStopped = true
@@ -322,18 +328,24 @@ enum FullDiskAccessBannerKind: Equatable {
         watcher?.stop()
         watcher = nil
         treeChanges = nil
+        pendingLiveBump?.cancel()
+        pendingLiveBump = nil
+        lastLiveBump = nil
     }
 
-    /// Applies one watcher event: removals, resizes and added files at once (one `treeRevision` bump), then
-    /// sub-scans added folders and attaches them (another bump). Results of a superseded scan are dropped.
+    /// Applies one watcher event: removals, renames, resizes and added files at once, then sub-scans added folders
+    /// and attaches them; one coalesced `treeRevision` bump if anything changed. Results of a superseded scan are
+    /// dropped.
     func applyWatcherEvent(_ event: WatcherEvent) async {
         guard scanState == .finished, let root, let changes = treeChanges, changes.root === root else { return }
         let token = generation
         let paths: [String]
         switch event {
         case .overflow:
+            let hadPendingBump = pendingLiveBump != nil
             liveUpdatesStopped = true
             stopWatching()
+            if hadPendingBump { bumpLiveRevision() }
             return
         case .changed(let changed):
             paths = changed
@@ -346,6 +358,10 @@ enum FullDiskAccessBannerKind: Equatable {
             case .remove(let node):
                 guard node !== root, isLive(node) else { continue }
                 removeFromTree(node, recordsHistory: false, bumpsRevision: false)
+                applied = true
+            case .rename(let node, let name):
+                guard isLive(node), let parent = node.parent, !Self.hasChild(parent, named: name) else { continue }
+                node.rename(to: name)
                 applied = true
             case .resize(let node, let size, let times):
                 guard isLive(node) else { continue }
@@ -369,13 +385,13 @@ enum FullDiskAccessBannerKind: Equatable {
                 folders.append((parent, path))
             }
         }
-        if applied { liveTreeChanged() }
-
-        guard !folders.isEmpty else { return }
+        guard !folders.isEmpty else {
+            if applied { liveTreeChanged() }
+            return
+        }
         var options = ScanOptions()
         options.excludedPaths = changes.ignoredPaths
         options.excludesTrash = false // Already in the ignored set.
-        var attached = false
         for (parent, path) in folders {
             options.knownHardLinks = changes.knownHardLinks
             let scanner = DiskScanner(root: URL(fileURLWithPath: path), options: options)
@@ -391,12 +407,31 @@ enum FullDiskAccessBannerKind: Equatable {
                   lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { continue }
             parent.addChild(builder.root)
             changes.knownHardLinks.formUnion(scanner.seenHardLinks())
-            attached = true
+            applied = true
         }
-        if attached { liveTreeChanged() }
+        if applied { liveTreeChanged() }
     }
 
+    /// Bumps now, or schedules one trailing bump when the last one was less than `liveRevisionInterval` ago.
     private func liveTreeChanged() {
+        guard pendingLiveBump == nil else { return }
+        let now = ContinuousClock.now
+        guard let last = lastLiveBump, now - last < liveRevisionInterval else {
+            bumpLiveRevision()
+            return
+        }
+        let token = generation
+        let due = last + liveRevisionInterval
+        pendingLiveBump = Task { [weak self] in
+            try? await Task.sleep(until: due, clock: .continuous)
+            guard let self, self.generation == token, !Task.isCancelled else { return }
+            self.pendingLiveBump = nil
+            self.bumpLiveRevision()
+        }
+    }
+
+    private func bumpLiveRevision() {
+        lastLiveBump = .now
         if let root, unreadableCount != root.unreadableCount { unreadableCount = root.unreadableCount }
         treeRevision += 1
     }

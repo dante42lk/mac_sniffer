@@ -123,7 +123,10 @@ public final class FolderWatcher: Sendable {
                 queue.async { self.teardown() }
                 return
             }
-            let relevant = FolderWatcher.relevantPaths(paths, root: root, resolvedRoot: resolvedRoot,
+            // Volumes mounting or unmounting below the root are not part of the scan.
+            let mount = FSEventStreamEventFlags(kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount)
+            let changed = zip(paths, flags).filter { $0.1 & mount == 0 }.map(\.0)
+            let relevant = FolderWatcher.relevantPaths(changed, root: root, resolvedRoot: resolvedRoot,
                                                        ignoredPaths: ignoredPaths)
             if !relevant.isEmpty { continuation.yield(.changed(relevant)) }
         }

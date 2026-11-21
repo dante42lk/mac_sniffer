@@ -47,6 +47,7 @@ private struct DeletingTrasher: Trasher {
         let dir = try makeTree()
         let model = AppModel()
         model.watchesFileSystem = false
+        model.liveRevisionInterval = .zero
         model.startScan(dir)
         #expect(await waitUntil { model.scanState == .finished })
         return (model, dir)
@@ -134,6 +135,67 @@ private struct DeletingTrasher: Trasher {
         #expect(root.fileCount == count + 2)
     }
 
+    @Test func caseOnlyFolderRenameKeepsOneNode() async throws {
+        let (model, dir) = try await scanned()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var st = stat()
+        guard lstat(dir.path.uppercased(), &st) == 0 || lstat(dir.path.lowercased(), &st) == 0 else { return }
+        let root = try #require(model.root)
+        let sub = try #require(child(root, "sub"))
+        let size = root.size, count = root.fileCount
+        let old = dir.appendingPathComponent("sub"), new = dir.appendingPathComponent("Sub")
+        #expect(rename(old.path, new.path) == 0)
+
+        await model.applyWatcherEvent(.changed([old.path, new.path, new.appendingPathComponent("b.bin").path]))
+
+        #expect(root.children.filter { $0.isDirectory }.map(\.name) == ["Sub"])
+        #expect(child(root, "Sub") === sub)
+        #expect(root.size == size)
+        #expect(root.fileCount == count)
+    }
+
+    @Test func oneRevisionBumpPerBatch() async throws {
+        let (model, dir) = try await scanned()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let revision = model.treeRevision
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("a.bin"))
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("new"), withIntermediateDirectories: true)
+        try Data(count: 100).write(to: dir.appendingPathComponent("new/x.bin"))
+
+        await model.applyWatcherEvent(.changed([dir.appendingPathComponent("a.bin").path,
+                                                dir.appendingPathComponent("new").path]))
+        #expect(child(model.root, "new/x.bin") != nil)
+        #expect(model.treeRevision == revision + 1)
+
+        // Nothing changed: no bump.
+        await model.applyWatcherEvent(.changed([dir.appendingPathComponent("sub/b.bin").path,
+                                                dir.appendingPathComponent("gone.bin").path]))
+        #expect(model.treeRevision == revision + 1)
+    }
+
+    @Test func liveBumpsAreCoalescedWithATrailingBump() async throws {
+        let (model, dir) = try await scanned()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        model.liveRevisionInterval = .milliseconds(300)
+        let revision = model.treeRevision
+        let first = dir.appendingPathComponent("first.bin"), second = dir.appendingPathComponent("second.bin")
+        let third = dir.appendingPathComponent("third.bin")
+        try Data(count: 100).write(to: first)
+        await model.applyWatcherEvent(.changed([first.path]))
+        #expect(model.treeRevision == revision + 1, "the first change shows at once")
+
+        try Data(count: 100).write(to: second)
+        await model.applyWatcherEvent(.changed([second.path]))
+        try Data(count: 100).write(to: third)
+        await model.applyWatcherEvent(.changed([third.path]))
+        #expect(child(model.root, "third.bin") != nil, "the tree changes at once")
+        #expect(model.treeRevision == revision + 1, "the bump waits")
+
+        #expect(await waitUntil(timeout: 3) { model.treeRevision == revision + 2 })
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(model.treeRevision == revision + 2, "one trailing bump, then nothing")
+    }
+
     @Test func grownFileIsResized() async throws {
         let (model, dir) = try await scanned()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -196,6 +258,7 @@ private struct DeletingTrasher: Trasher {
         try FileManager.default.linkItem(at: a, to: dir.appendingPathComponent("sub/link1.bin"))
         let model = AppModel()
         model.watchesFileSystem = false
+        model.liveRevisionInterval = .zero
         model.startScan(dir)
         #expect(await waitUntil { model.scanState == .finished })
         let root = try #require(model.root)

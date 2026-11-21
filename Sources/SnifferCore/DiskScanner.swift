@@ -53,7 +53,8 @@ public final class DiskScanner: Sendable {
     /// Every path the walk skips: `ScanOptions.excludedPaths`, the Trash folders and, for `/`,
     /// `/System/Volumes`. Normalized (no trailing slash).
     public let excludedPaths: Set<String>
-    private let allowedDevices: [dev_t]
+    /// Devices the walk stays on: the root's (and, for `/`, the Data volume's). Mounts elsewhere are skipped.
+    public let allowedDevices: [dev_t]
     /// Excluded paths, keyed by parent directory path, so each directory costs one lookup.
     private let excludedNames: [String: Set<String>]
     private let maxConcurrency: Int

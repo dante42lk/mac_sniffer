@@ -3,7 +3,7 @@ import Foundation
 /// A node in the scanned file tree. Main-actor-owned by convention; deliberately not Sendable.
 public final class FileNode {
     /// Root: the full absolute path. Others: the last path component.
-    public let name: String
+    public private(set) var name: String
     public let isDirectory: Bool
     public private(set) weak var parent: FileNode?
     /// Insertion order, unsorted.
@@ -82,6 +82,11 @@ public final class FileNode {
         parent.children.removeAll { $0 === self }
         self.parent = nil
         parent.propagate(sizeDelta: -size, countDelta: -fileCount, unreadableDelta: -unreadableCount)
+    }
+
+    /// Changes the name in place, e.g. after a case-only rename on disk. Sizes are unaffected.
+    public func rename(to newName: String) {
+        name = newName
     }
 
     /// Sets a file's allocated size and adds the difference to every ancestor. Ignored for directories,

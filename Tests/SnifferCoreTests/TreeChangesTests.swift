@@ -27,12 +27,20 @@ private struct Fixture {
     }
 
     /// Scans the fixture; the scanner's excluded set becomes the ignored paths, its hard links the known set.
-    func scan(options: ScanOptions = ScanOptions()) async -> TreeChanges {
+    /// `allowedDevices` nil uses the scanner's.
+    func scan(options: ScanOptions = ScanOptions(), allowedDevices: Set<Int32>? = nil) async -> TreeChanges {
         let scanner = DiskScanner(root: root, options: options)
         let builder = ScanTreeBuilder(rootPath: root.path)
         for await batch in scanner.listings() { builder.apply(batch) }
         return TreeChanges(root: builder.root, ignoredPaths: scanner.excludedPaths,
-                           knownHardLinks: scanner.seenHardLinks())
+                           knownHardLinks: scanner.seenHardLinks(),
+                           allowedDevices: allowedDevices ?? Set(scanner.allowedDevices))
+    }
+
+    /// Whether the fixture's volume ignores case (the default for APFS).
+    var isCaseInsensitive: Bool {
+        var st = stat()
+        return lstat(root.path.uppercased(), &st) == 0 || lstat(root.path.lowercased(), &st) == 0
     }
 
     func remove() { try? FileManager.default.removeItem(at: root) }
@@ -206,6 +214,59 @@ private struct Fixture {
             if case .addFile(_, let entry) = change { entry.size } else { nil }
         }
         #expect(sizes.sorted() == [0, f.allocated("x.bin")])
+    }
+
+    @Test func otherDevicesAreNotAdded() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("keep.bin", bytes: 10)
+        var st = stat()
+        #expect(lstat(f.path, &st) == 0)
+        // As if everything new were on a mounted volume.
+        let changes = await f.scan(allowedDevices: [st.st_dev &+ 1])
+        let real = await f.scan()
+        try f.file("new.bin", bytes: 10)
+        try f.file("mounted/a/x.bin", bytes: 10)
+        #expect(changes.plan(for: [f.path("new.bin"), f.path("mounted"), f.path("mounted/a/x.bin")]).isEmpty)
+        // The real device is allowed.
+        #expect(real.allowedDevices.contains(st.st_dev))
+        #expect(real.plan(for: [f.path("new.bin"), f.path("mounted/a/x.bin")]).count == 2)
+    }
+
+    @Test func caseOnlyRenameRenamesInPlace() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        guard f.isCaseInsensitive else { return }
+        try f.file("Photos/x.bin", bytes: 10)
+        try f.file("Note.txt", bytes: 10)
+        let changes = await f.scan()
+        let photos = try #require(changes.find(path: f.path("Photos")))
+        let note = try #require(changes.find(path: f.path("Note.txt")))
+        #expect(rename(f.path("Photos"), f.path("photos")) == 0)
+        #expect(rename(f.path("Note.txt"), f.path("note.txt")) == 0)
+        let plan = changes.plan(for: [f.path("photos/x.bin"), f.path("Photos"), f.path("photos"),
+                                      f.path("Note.txt"), f.path("note.txt")])
+        #expect(plan.count == 2)
+        #expect(plan.contains { if case .rename(let n, let name) = $0 { n === photos && name == "photos" } else { false } })
+        #expect(plan.contains { if case .rename(let n, let name) = $0 { n === note && name == "note.txt" } else { false } })
+        // Only the file's event: the missing folder spelling is found as the same item too.
+        #expect(rename(f.path("photos"), f.path("PHOTOS")) == 0)
+        let nested = changes.plan(for: [f.path("PHOTOS/x.bin")])
+        #expect(nested.count == 1)
+        guard case .rename(let n, let name) = nested.first else { Issue.record("expected rename"); return }
+        #expect(n === photos && name == "PHOTOS")
+    }
+
+    @Test func hardLinkInSameFolderIsNotARename() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("a.bin", bytes: 10)
+        let changes = await f.scan()
+        try FileManager.default.linkItem(atPath: f.path("a.bin"), toPath: f.path("b.bin"))
+        let plan = changes.plan(for: [f.path("b.bin")])
+        #expect(plan.count == 1)
+        guard case .addFile(_, let entry) = plan.first else { Issue.record("expected addFile"); return }
+        #expect(entry.name == "b.bin")
     }
 
     @Test func relevantPathsMapsResolvedRootAndDeduplicates() {
