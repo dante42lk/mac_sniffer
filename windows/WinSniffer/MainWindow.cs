@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using static WinSniffer.UiText;
 
 namespace WinSniffer;
 
@@ -17,6 +18,8 @@ internal sealed class MainWindow : Form
     private readonly Button back = Button("Back");
     private readonly Button forward = Button("Forward");
     private readonly Button up = Button("Up");
+    private readonly Button language = Button("Language ▾");
+    private readonly Label depthLabel = Label("Depth");
     private readonly FlowLayoutPanel toolbar = Row(new Padding(12, 6, 12, 6));
     private readonly FlowLayoutPanel breadcrumbs = Row();
     private readonly TextBox filter = new()
@@ -36,20 +39,30 @@ internal sealed class MainWindow : Form
     private readonly Label summary = Label(dock: DockStyle.Fill);
     private readonly Label free = Label(dock: DockStyle.Fill);
     private readonly Label activity = Label(dock: DockStyle.Fill);
+    private readonly Label progressLabel = Label();
+    private readonly ProgressBar progressBar = new() { Width = 80, Height = 8, Style = ProgressBarStyle.Continuous };
+    private readonly FlowLayoutPanel progressPanel = Row();
     private readonly ContextMenuStrip driveMenu = new();
     private readonly ContextMenuStrip itemMenu = new();
+    private readonly ContextMenuStrip languageMenu = new();
     private readonly ToolTip tips = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 175 };
-    private readonly List<ScanNode> history = [];
+    private readonly List<string> history = [];
     private ScanTree? tree;
     private FolderChanges? changes;
     private FolderChanges? readingWatcher;
-    private ScanNode? current, selection, overview;
+    private ScanNode? current, selection;
     private ScanProgress? progress;
     private CancellationTokenSource? cancellation;
     private int historyIndex = -1;
     private string? scanPath;
+    private string? scanFocus;
+    private string? activeScanPath;
     private bool spacePending;
+    private bool freeKnown;
+    private long? freeBytes;
+    private int? scanPercent;
+    private bool progressEstimated;
     private long nextSpaceCheck;
     private string scanStatus = "";
 
@@ -76,7 +89,6 @@ internal sealed class MainWindow : Form
         title.Margin = new Padding(0, 0, 14, 0);
         back.Margin = new Padding(8, 2, 6, 1);
 
-        var depthLabel = Label("Depth");
         depthLabel.Margin = new Padding(3, 0, 0, 0);
         depthLabel.Anchor = depth.Anchor = AnchorStyles.Left;
         var depthGroup = Row();
@@ -88,7 +100,7 @@ internal sealed class MainWindow : Form
         breadcrumbs.WrapContents = false;
         breadcrumbs.Dock = DockStyle.None;
         breadcrumbs.Margin = new Padding(8, 0, 0, 0);
-        toolbar.Controls.AddRange([title, open, drive, refresh, stop, back, forward, up, filter, depthGroup, breadcrumbs]);
+        toolbar.Controls.AddRange([title, open, drive, refresh, stop, back, forward, up, filter, depthGroup, language, breadcrumbs]);
         foreach (Control control in toolbar.Controls)
             control.Anchor = AnchorStyles.Left;
 
@@ -98,11 +110,12 @@ internal sealed class MainWindow : Form
 
         var status = new TableLayoutPanel
         {
-            ColumnCount = 3, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty,
+            ColumnCount = 4, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty,
             Padding = new Padding(12, 0, 12, 0)
         };
         status.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
         status.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
+        status.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         status.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         status.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         summary.AutoSize = false;
@@ -114,7 +127,15 @@ internal sealed class MainWindow : Form
         activity.ForeColor = Muted;
         status.Controls.Add(summary, 0, 0);
         status.Controls.Add(activity, 1, 0);
-        status.Controls.Add(free, 2, 0);
+        progressPanel.Visible = false;
+        progressPanel.Anchor = AnchorStyles.Left;
+        progressPanel.Dock = DockStyle.None;
+        progressPanel.WrapContents = false;
+        progressPanel.Margin = new Padding(8, 0, 0, 0);
+        progressLabel.Anchor = progressBar.Anchor = AnchorStyles.Left;
+        progressPanel.Controls.AddRange([progressBar, progressLabel]);
+        status.Controls.Add(progressPanel, 2, 0);
+        status.Controls.Add(free, 3, 0);
 
         body.Controls.Add(toolbar, 0, 0);
         body.Controls.Add(map, 0, 1);
@@ -125,12 +146,13 @@ internal sealed class MainWindow : Form
         drive.Click += (_, _) => WithError(PickDrive);
         refresh.Click += (_, _) => Rescan();
         stop.Click += (_, _) => RequestStop();
+        language.Click += (_, _) => PickLanguage(ApplyLanguage);
         back.Click += (_, _) => Travel(historyIndex - 1);
         forward.Click += (_, _) => Travel(historyIndex + 1);
         up.Click += (_, _) => { if (current?.Parent is { } parent) Zoom(parent); };
         depth.ValueChanged += (_, _) => UpdateMap();
         filter.TextChanged += (_, _) => UpdateMap();
-        map.ZoomRequested += Zoom;
+        map.OpenRequested += OpenItem;
         map.MenuRequested += ShowActions;
         map.SelectionChanged += node => { selection = node; UpdateSummary(current); };
         timer.Tick += (_, _) => Tick();
@@ -149,15 +171,51 @@ internal sealed class MainWindow : Form
         };
         DpiChanged += (_, _) => BeginInvoke(SizeChrome);
         ClientSizeChanged += (_, _) => FitBreadcrumbs();
+        ApplyLanguage();
         UpdateNavigation();
 
         void SizeChrome()
         {
             body.RowStyles[2].Height = Font.Height + 14;
-            filter.Width = TextRenderer.MeasureText("Highlight by name", filter.Font).Width + 20;
+            filter.Width = TextRenderer.MeasureText(filter.PlaceholderText, filter.Font).Width + 20;
             depth.Width = TextRenderer.MeasureText("00", depth.Font).Width + 25;
             FitBreadcrumbs();
         }
+
+        void ApplyLanguage()
+        {
+            open.Text = T("Open folder"); drive.Text = T("Scan drive ▾");
+            refresh.Text = T("Rescan"); stop.Text = T("Stop");
+            back.Text = T("Back"); forward.Text = T("Forward"); up.Text = T("Up");
+            language.Text = T("Language ▾");
+            depthLabel.Text = T("Depth");
+            filter.PlaceholderText = T("Highlight by name");
+            filter.AccessibleName = T("Highlight tiles by name");
+            depth.AccessibleName = T("Treemap depth");
+            map.ApplyLanguage();
+            SizeChrome();
+            UpdateFreeSpace();
+            UpdateProgress();
+            UpdateSummary(current);
+        }
+    }
+
+    private void PickLanguage(Action apply)
+    {
+        if (languageMenu.Visible)
+            return;
+        ClearMenuItems(languageMenu);
+        foreach (var (code, name) in new[] { ("system", T("System language")), ("en", "English"), ("ru", "Русский") })
+        {
+            var item = new ToolStripMenuItem(name) { Checked = Language == code };
+            item.Click += (_, _) =>
+            {
+                SetLanguage(code, save: true);
+                apply();
+            };
+            languageMenu.Items.Add(item);
+        }
+        languageMenu.Show(language, new Point(0, language.Height));
     }
 
     private void FitBreadcrumbs()
@@ -225,7 +283,7 @@ internal sealed class MainWindow : Form
 
     private void PickFolder()
     {
-        using var dialog = new FolderBrowserDialog { Description = "Choose a folder to scan", UseDescriptionForTitle = true };
+        using var dialog = new FolderBrowserDialog { Description = T("Choose a folder to scan"), UseDescriptionForTitle = true };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             StartScan(dialog.SelectedPath);
     }
@@ -243,7 +301,7 @@ internal sealed class MainWindow : Form
             driveMenu.Items.Add(path, null, (_, _) => StartScan(path));
         }
         if (volumes.Length == 0)
-            driveMenu.Items.Add("No drives available").Enabled = false;
+            driveMenu.Items.Add(T("No drives available")).Enabled = false;
         driveMenu.Show(drive, new Point(0, drive.Height));
     }
 
@@ -251,17 +309,30 @@ internal sealed class MainWindow : Form
     {
         if (cancellation is not null)
             return;
+        try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
+        catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException)
+        {
+            MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         StopWatching();
         tree = null;
         var tokenSource = new CancellationTokenSource();
         cancellation = tokenSource;
         scanPath = path;
-        current = selection = overview = null;
-        historyIndex = -1;
+        current = selection = null;
+        Volatile.Write(ref scanFocus, focusPath ?? path);
         history.Clear();
+        history.Add(scanFocus!);
+        historyIndex = 0;
         progress = null;
         scanStatus = "Scanning…";
-        free.Text = "";
+        activeScanPath = null;
+        scanPercent = 0;
+        progressEstimated = true;
+        freeKnown = false;
+        UpdateProgress();
+        UpdateFreeSpace();
         nextSpaceCheck = 0;
         UpdateNavigation();
         UpdateMap();
@@ -270,27 +341,22 @@ internal sealed class MainWindow : Form
         try
         {
             var result = await Task.Run(() => DiskScanner.Scan(path, tokenSource.Token,
-                value => Interlocked.Exchange(ref progress, value)));
+                value => Interlocked.Exchange(ref progress, value),
+                requestedFolder: () => Volatile.Read(ref scanFocus)));
             if (IsDisposed)
                 return;
             var root = result.Root;
             tree = new ScanTree(result);
-            current = root;
-            if (focusPath is not null)
-            {
-                string relative = Path.GetRelativePath(root.FullPath, focusPath);
-                foreach (var segment in relative.Split(Path.DirectorySeparatorChar))
-                {
-                    var child = current.Children.Find(node => node.IsDirectory && !node.Skipped &&
-                        string.Equals(node.Name, segment, StringComparison.Ordinal));
-                    if (child is null)
-                        break;
-                    current = child;
-                }
-            }
-            history.Add(current);
-            historyIndex = 0;
+            current = DiskScanner.FindDirectory(root, scanFocus ?? path);
+            PruneHistory(tree);
             scanStatus = result.Stopped ? "Stopped · partial results" : "";
+            if (root.Unreadable || root.Skipped)
+                scanPercent = null;
+            else if (!result.Stopped)
+            {
+                scanPercent = 100;
+                progressEstimated = false;
+            }
             if (!root.Skipped && !root.Unreadable)
             {
                 try { changes = new FolderChanges(root.FullPath); }
@@ -303,18 +369,20 @@ internal sealed class MainWindow : Form
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
             scanStatus = error.Message;
+            scanPercent = null;
         }
         finally
         {
             cancellation = null;
             tokenSource.Dispose();
             progress = null;
-            overview = null;
+            activeScanPath = null;
             if (!IsDisposed)
             {
                 UpdateNavigation();
                 UpdateMap();
                 UpdateSummary(current);
+                UpdateProgress();
             }
         }
     }
@@ -323,7 +391,8 @@ internal sealed class MainWindow : Form
     {
         cancellation?.Cancel();
         stop.Enabled = false;
-        activity.Text = "Stopping…";
+        scanStatus = "Stopping…";
+        UpdateSummary(current);
     }
 
     private void Rescan()
@@ -338,10 +407,17 @@ internal sealed class MainWindow : Form
         var snapshot = Interlocked.Exchange(ref progress, null);
         if (snapshot is not null && cancellation is not null)
         {
-            overview = snapshot.Overview;
-            UpdateMap();
-            UpdateSummary(overview);
-            activity.Text = cancellation.IsCancellationRequested ? "Stopping…" : snapshot.CurrentPath;
+            scanPercent = snapshot.EstimatedPercent;
+            activeScanPath = snapshot.CurrentPath;
+            UpdateProgress();
+            if (snapshot.RequestedFolder == scanFocus)
+            {
+                bool folderChanged = current?.FullPath != snapshot.Overview.FullPath;
+                current = snapshot.Overview;
+                UpdateNavigation(rebuildPath: folderChanged);
+                UpdateMap();
+            }
+            UpdateSummary(current);
         }
         if (spacePending || scanPath is not { } path || Environment.TickCount64 < nextSpaceCheck)
             return;
@@ -351,17 +427,43 @@ internal sealed class MainWindow : Form
         {
             var available = await Task.Run(() => new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!).AvailableFreeSpace);
             if (!IsDisposed && path == scanPath)
-                free.Text = $"{ScanNode.FormatSize(available)} free";
+            {
+                freeKnown = true;
+                freeBytes = available;
+                UpdateFreeSpace();
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             if (!IsDisposed && path == scanPath)
-                free.Text = "Free space unavailable";
+            {
+                freeKnown = true;
+                freeBytes = null;
+                UpdateFreeSpace();
+            }
         }
         finally
         {
             spacePending = false;
         }
+    }
+
+    private void UpdateFreeSpace() => free.Text = !freeKnown ? "" :
+        freeBytes is { } bytes ? F("{0} free", ScanNode.FormatSize(bytes)) : T("Free space unavailable");
+
+    private void UpdateProgress()
+    {
+        progressPanel.Visible = scanPercent is not null;
+        var style = scanPercent == 0 && cancellation is { IsCancellationRequested: false }
+            ? ProgressBarStyle.Marquee
+            : ProgressBarStyle.Continuous;
+        if (progressBar.Style != style)
+            progressBar.Style = style;
+        progressBar.Value = scanPercent ?? 0;
+        progressLabel.Text = progressEstimated ? $"≈{progressBar.Value}%" : $"{progressBar.Value}%";
+        progressLabel.AccessibleName = progressEstimated ? T("Estimated scan progress") : T("Scan progress");
+        tips.SetToolTip(progressPanel, progressEstimated ? T("Estimate from folders discovered so far") : null);
+        tips.SetToolTip(progressLabel, progressEstimated ? T("Estimate from folders discovered so far") : null);
     }
 
     private void StopWatching()
@@ -375,8 +477,8 @@ internal sealed class MainWindow : Form
         StopWatching();
         scanStatus = scanStatus.Length == 0
             ? "Live updates unavailable · Rescan to refresh"
-            : scanStatus + " · Live updates unavailable";
-        activity.Text = scanStatus;
+            : "Stopped · partial results · Live updates unavailable";
+        activity.Text = T(scanStatus);
     }
 
     private async void RefreshChanges()
@@ -388,15 +490,18 @@ internal sealed class MainWindow : Form
             ReportWatcherUnavailable();
             return;
         }
-        if (readingWatcher == watcher)
+        if (readingWatcher == watcher || !watcher.HasChanges)
             return;
-        var requests = new List<(string Path, ScanNode Parent, ScanNode? Previous)>();
+        var requests = new List<(string Path, string Name, ScanNode Parent, ScanNode? Previous)>();
         var rootPath = liveTree.Root.FullPath;
         foreach (string path in watcher.TakePaths(32))
         {
             if (Path.GetDirectoryName(path) is { } parentPath &&
                 liveTree.Find(parentPath) is { IsDirectory: true, Skipped: false } parent)
-                requests.Add((path, parent, liveTree.Find(path)));
+            {
+                string name = Path.GetFileName(path);
+                requests.Add((path, name, parent, liveTree.FindChild(parent, name)));
+            }
         }
         if (requests.Count == 0)
             return;
@@ -406,13 +511,13 @@ internal sealed class MainWindow : Form
         {
             var updates = await Task.Run(() =>
             {
-                var results = new List<(string Path, ScanNode Parent, ScanNode? Previous, ScanResult? Item)>();
+                var results = new List<(string Path, string Name, ScanNode Parent, ScanNode? Previous, ScanResult? Item)>();
                 foreach (var request in requests)
                 {
                     try
                     {
                         var item = DiskScanner.ReadItem(request.Path, rootPath, watcher.Token);
-                        results.Add((request.Path, request.Parent, request.Previous, item));
+                        results.Add((request.Path, request.Name, request.Parent, request.Previous, item));
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
                     {
@@ -428,7 +533,7 @@ internal sealed class MainWindow : Form
             foreach (var update in updates)
             {
                 if (watcher.HasPending(update.Path) || !liveTree.Contains(update.Parent) ||
-                    liveTree.Find(update.Path) != update.Previous)
+                    liveTree.FindChild(update.Parent, update.Name) != update.Previous)
                     continue;
                 if (update.Previous is { } previous)
                     modified |= liveTree.Remove(previous);
@@ -451,22 +556,14 @@ internal sealed class MainWindow : Form
     private void RefreshTree()
     {
         var liveTree = tree!;
+        liveTree.SortChanges();
         var priorFolder = current;
         while (current is { } node && !liveTree.Contains(node))
             current = node.Parent;
         if (selection is { } selected && !liveTree.Contains(selected))
             selection = null;
 
-        if (historyIndex >= 0 && current is { } survivingFolder)
-            history[historyIndex] = survivingFolder;
-        for (int index = history.Count - 1; index >= 0; index--)
-        {
-            if (liveTree.Contains(history[index]))
-                continue;
-            history.RemoveAt(index);
-            if (index < historyIndex)
-                historyIndex--;
-        }
+        PruneHistory(liveTree);
         UpdateNavigation(rebuildPath: current != priorFolder);
         if (current == priorFolder)
             map.RefreshLayout();
@@ -475,21 +572,46 @@ internal sealed class MainWindow : Form
         UpdateSummary(current);
     }
 
-    private void Zoom(ScanNode node)
+    private void PruneHistory(ScanTree liveTree)
     {
-        if (cancellation is not null || node == current || !node.IsDirectory || node.Skipped ||
-            tree?.Contains(node) != true)
-            return;
-        history.RemoveRange(historyIndex + 1, history.Count - historyIndex - 1);
-        history.Add(node);
-        Travel(history.Count - 1);
+        if (historyIndex >= 0 && current is { } survivingFolder)
+            history[historyIndex] = survivingFolder.FullPath;
+        for (int index = history.Count - 1; index >= 0; index--)
+        {
+            if (liveTree.Find(history[index]) is { IsDirectory: true, Skipped: false } ||
+                index == historyIndex)
+                continue;
+            history.RemoveAt(index);
+            if (index < historyIndex)
+                historyIndex--;
+        }
     }
 
-    private void Travel(int index)
+    private void Zoom(ScanNode node)
     {
-        if (index < 0 || index >= history.Count || cancellation is not null)
+        if (!node.IsDirectory || node.Skipped)
             return;
-        current = history[index];
+        string path = node.FullPath;
+        if (cancellation is not null ? path == scanFocus :
+            path == current?.FullPath || tree?.Find(path) is not { IsDirectory: true, Skipped: false })
+            return;
+        history.RemoveRange(historyIndex + 1, history.Count - historyIndex - 1);
+        history.Add(path);
+        Travel(history.Count - 1, node);
+    }
+
+    private void Travel(int index, ScanNode? target = null)
+    {
+        if (index < 0 || index >= history.Count)
+            return;
+        var path = history[index];
+        if (cancellation is not null)
+        {
+            Volatile.Write(ref scanFocus, path);
+            current = target ?? FindLiveFolder(path);
+        }
+        else
+            current = tree?.Find(path);
         historyIndex = index;
         selection = null;
         UpdateNavigation();
@@ -497,24 +619,35 @@ internal sealed class MainWindow : Form
         UpdateSummary(current);
     }
 
-    private void UpdateMap() => map.Display(current ?? overview, (int)depth.Value, filter.Text.Trim(), cancellation is not null);
+    private ScanNode? FindLiveFolder(string path)
+    {
+        for (var ancestor = current; ancestor is not null; ancestor = ancestor.Parent)
+        {
+            if (ancestor.FullPath == path)
+                return ancestor;
+        }
+        var nearby = current is null ? null : DiskScanner.FindDirectory(current, path);
+        return nearby?.FullPath == path ? nearby : null;
+    }
+
+    private void UpdateMap() => map.Display(current, (int)depth.Value, filter.Text.Trim(), cancellation is not null);
 
     private void UpdateNavigation(bool rebuildPath = true)
     {
         bool idle = cancellation is null;
         open.Enabled = drive.Enabled = idle;
         refresh.Enabled = idle && scanPath is not null;
-        stop.Enabled = !idle;
-        back.Enabled = idle && historyIndex > 0;
-        forward.Enabled = idle && historyIndex + 1 < history.Count;
-        up.Enabled = idle && current?.Parent is not null;
+        stop.Enabled = !idle && cancellation?.IsCancellationRequested != true;
+        back.Enabled = historyIndex > 0;
+        forward.Enabled = historyIndex >= 0 && historyIndex + 1 < history.Count;
+        up.Enabled = current?.Parent is not null;
         if (!rebuildPath)
             return;
         breadcrumbs.SuspendLayout();
         while (breadcrumbs.Controls.Count > 0)
             breadcrumbs.Controls[0].Dispose();
         if (current is null && scanPath is not null)
-            breadcrumbs.Controls.Add(Label(scanPath));
+            breadcrumbs.Controls.Add(Label(!idle ? scanFocus ?? scanPath : scanPath));
         var ancestors = new Stack<ScanNode>();
         for (var node = current; node is not null; node = node.Parent)
             ancestors.Push(node);
@@ -535,27 +668,40 @@ internal sealed class MainWindow : Form
     {
         var item = selection ?? node;
         summary.Text = item is null ? "" :
-            $"{item.Name}   ·   {ScanNode.FormatSize(item.Bytes)} allocated" +
-            (item.IsDirectory ? $"   ·   {item.Files:N0} files" : "") +
-            (item.Issues > 0 ? $"   ·   {item.Issues:N0} unreadable" : "") +
-            (item.Skipped ? "   ·   skipped" : "");
+            $"{item.Name}   ·   {F("{0} allocated", ScanNode.FormatSize(item.Bytes))}" +
+            (item.IsDirectory ? $"   ·   {Unit(item.Files, "file")}" : "") +
+            (item.Issues > 0 ? $"   ·   {F("{0:N0} unreadable", item.Issues)}" : "") +
+            (item.Skipped ? $"   ·   {T("skipped")}" : "");
         tips.SetToolTip(summary, item is null ? null : TreemapView.Describe(item));
-        activity.Text = scanStatus;
+        activity.Text = scanStatus == "Scanning…" && activeScanPath is not null ? activeScanPath : T(scanStatus);
+    }
+
+    private void OpenItem(ScanNode node)
+    {
+        if (node.Skipped)
+            return;
+        if (node.IsDirectory)
+            Zoom(node);
+        else
+            WithError(() => ShellActions.OpenFile(node.FullPath));
     }
 
     private void ShowActions(ScanNode node, Point point)
     {
-        if (cancellation is not null || itemMenu.Visible)
+        if (itemMenu.Visible)
             return;
 
         ClearMenuItems(itemMenu);
-        if (node.IsDirectory && !node.Skipped)
-            itemMenu.Items.Add("Open in treemap", null, (_, _) => Zoom(node));
-        itemMenu.Items.Add("Show in File Explorer", null, (_, _) => WithError(() => ShellActions.Reveal(node.FullPath)));
-        itemMenu.Items.Add("Preview", null, (_, _) => Preview(node));
-        itemMenu.Items.Add("Copy path", null, (_, _) => WithError(() => Clipboard.SetText(node.FullPath)));
+        if (!node.Skipped)
+            itemMenu.Items.Add(T(node.IsDirectory ? "Open in treemap" : "Open file"), null, (_, _) => OpenItem(node));
+        itemMenu.Items.Add(T("Show in File Explorer"), null, (_, _) => WithError(() => ShellActions.Reveal(node.FullPath)));
+        itemMenu.Items.Add(T("Preview"), null, (_, _) => Preview(node));
+        itemMenu.Items.Add(T("Copy path"), null, (_, _) => WithError(() => Clipboard.SetText(node.FullPath)));
         itemMenu.Items.Add(new ToolStripSeparator());
-        itemMenu.Items.Add("Move to Recycle Bin…", null, (_, _) => Recycle(node)).Enabled = !node.Skipped;
+        var recycle = itemMenu.Items.Add(T("Move to Recycle Bin…"), null, (_, _) => Recycle(node));
+        recycle.Enabled = cancellation is null && !node.Skipped;
+        if (cancellation is not null)
+            recycle.ToolTipText = T("Recycling is available after the scan finishes or stops.");
         itemMenu.Show(map, point);
     }
 
@@ -570,7 +716,7 @@ internal sealed class MainWindow : Form
         using var font = new Font("Consolas", 11);
         using var dialog = new Form
         {
-            Text = $"Preview · {node.Name}", ClientSize = new Size(650, 420),
+            Text = F("Preview · {0}", node.Name), ClientSize = new Size(650, 420),
             StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, MinimizeBox = false
         };
         var text = new TextBox
@@ -598,13 +744,13 @@ internal sealed class MainWindow : Form
         try
         {
             if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
-                return "Preview unavailable for links and placeholders.";
+                return T("Preview unavailable for links and placeholders.");
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(file);
             var buffer = new char[12000];
             int count = reader.ReadBlock(buffer);
             if (buffer.AsSpan(0, count).Contains('\0'))
-                return "Text preview unavailable for this file.";
+                return T("Text preview unavailable for this file.");
             return count == buffer.Length ? new string(buffer) + "\r\n…" : new string(buffer, 0, count);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -619,9 +765,10 @@ internal sealed class MainWindow : Form
             return;
         string path = node.FullPath;
         var identity = ShellActions.RecycleIdentity(path, node.IsDirectory);
-        if (MessageBox.Show(this, $"Move this {(node.IsDirectory ? "folder and its contents" : "file")} to the Recycle Bin?" +
-            $"\n\n{path}\n{ScanNode.FormatSize(node.Bytes)} allocated in this scan",
-            "Move to Recycle Bin", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
+        string question = T(node.IsDirectory ? "Move this folder and its contents to the Recycle Bin?" :
+            "Move this file to the Recycle Bin?");
+        if (MessageBox.Show(this, $"{question}\n\n{path}\n{F("{0} allocated in this scan", ScanNode.FormatSize(node.Bytes))}",
+            T("Move to Recycle Bin"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
             != DialogResult.Yes)
             return;
         if (tree != liveTree || !liveTree.Contains(node) || ShellActions.RecycleIdentity(path, node.IsDirectory) != identity)
@@ -637,7 +784,7 @@ internal sealed class MainWindow : Form
         try { action(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or ArgumentException or Win32Exception)
         {
-            MessageBox.Show(this, error.Message, "WinSniffer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, T(error.Message), "WinSniffer", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 
@@ -671,6 +818,7 @@ internal sealed class MainWindow : Form
             // WinForms still uses the menus after their Closed event has returned.
             driveMenu.Dispose();
             itemMenu.Dispose();
+            languageMenu.Dispose();
         }
         base.Dispose(disposing);
     }

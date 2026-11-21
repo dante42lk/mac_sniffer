@@ -1,9 +1,13 @@
+using System.Runtime.CompilerServices;
+
 namespace WinSniffer;
 
 internal sealed class ScanTree(ScanResult scan)
 {
     public ScanNode Root { get; } = scan.Root;
     private readonly Dictionary<NativeFiles.FileIdentity, List<ScanNode>> links = scan.Links;
+    private readonly ConditionalWeakTable<ScanNode, Dictionary<string, ScanNode>> childIndexes = new();
+    private readonly HashSet<ScanNode> dirty = [];
 
     public bool Contains(ScanNode node)
     {
@@ -25,11 +29,34 @@ internal sealed class ScanTree(ScanResult scan)
         ScanNode? node = Root;
         foreach (string name in relative.Split(Path.DirectorySeparatorChar))
         {
-            node = node?.Children.Find(child => child.Name.Equals(name, StringComparison.Ordinal));
+            node = FindChild(node, name);
             if (node is null)
                 break;
         }
         return node;
+    }
+
+    public ScanNode? FindChild(ScanNode parent, string name)
+    {
+        if (!parent.IsDirectory)
+            return null;
+        if (parent.Children.Count >= 256)
+        {
+            return childIndexes.GetValue(parent, static folder =>
+            {
+                var index = new Dictionary<string, ScanNode>(folder.Children.Count, StringComparer.Ordinal);
+                foreach (var child in folder.Children)
+                    index.TryAdd(child.Name, child);
+                return index;
+            }).GetValueOrDefault(name);
+        }
+
+        foreach (var child in parent.Children)
+        {
+            if (child.Name.Equals(name, StringComparison.Ordinal))
+                return child;
+        }
+        return null;
     }
 
     public bool Remove(ScanNode node)
@@ -38,8 +65,14 @@ internal sealed class ScanTree(ScanResult scan)
             return false;
 
         node.Detached = true;
-        var dirty = new HashSet<ScanNode> { parent };
-        Adjust(parent, -node.Bytes, -node.Files, -node.Issues, dirty);
+        if (childIndexes.TryGetValue(parent, out var index) && index.GetValueOrDefault(node.Name) == node)
+        {
+            index.Remove(node.Name);
+            if (index.Count < parent.Children.Count &&
+                parent.Children.Find(child => child.Name.Equals(node.Name, StringComparison.Ordinal)) is { } duplicate)
+                index.Add(duplicate.Name, duplicate);
+        }
+        Adjust(parent, -node.Bytes, -node.Files, -node.Issues);
         if (links.Count > 0)
         {
             var affected = new HashSet<NativeFiles.FileIdentity>();
@@ -49,8 +82,11 @@ internal sealed class ScanTree(ScanResult scan)
             {
                 if (item.Link is { } link)
                     affected.Add(link.Identity);
-                foreach (var child in item.Children)
-                    pending.Push(child);
+                if (item.IsDirectory)
+                {
+                    foreach (var child in item.Children)
+                        pending.Push(child);
+                }
             }
             foreach (var identity in affected)
             {
@@ -60,10 +96,9 @@ internal sealed class ScanTree(ScanResult scan)
                 if (group.Count == 0)
                     links.Remove(identity);
                 else if (lostOwner && group[0].Link is { } link)
-                    Adjust(group[0], link.AllocatedBytes, 0, 0, dirty);
+                    Adjust(group[0], link.AllocatedBytes, 0, 0);
             }
         }
-        Sort(dirty);
         return true;
     }
 
@@ -71,16 +106,16 @@ internal sealed class ScanTree(ScanResult scan)
     {
         var node = item.Root;
         if (item.Stopped || !Contains(parent) || !parent.IsDirectory || parent.Skipped ||
-            parent.Children.Exists(child => child.Name.Equals(node.Name, StringComparison.Ordinal)))
+            FindChild(parent, node.Name) is not null)
             return false;
 
-        var dirty = new HashSet<ScanNode> { parent };
+        dirty.Add(parent);
         foreach (var (identity, incoming) in item.Links)
         {
             if (links.TryGetValue(identity, out var existing))
             {
                 // The incoming subtree was scanned independently and charged its own first link.
-                Adjust(incoming[0], -incoming[0].Bytes, 0, 0, dirty);
+                Adjust(incoming[0], -incoming[0].Bytes, 0, 0);
                 existing.AddRange(incoming);
             }
             else
@@ -89,26 +124,32 @@ internal sealed class ScanTree(ScanResult scan)
 
         node.Parent = parent;
         parent.Children.Add(node);
-        Adjust(parent, node.Bytes, node.Files, node.Issues, dirty);
-        Sort(dirty);
+        if (childIndexes.TryGetValue(parent, out var index))
+            index.Add(node.Name, node);
+        Adjust(parent, node.Bytes, node.Files, node.Issues);
         return true;
     }
 
-    private static void Adjust(ScanNode? node, long bytes, long files, long issues, HashSet<ScanNode> dirty)
+    private void Adjust(ScanNode? node, long bytes, long files, long issues)
     {
         for (; node is not null; node = node.Parent)
         {
             node.Bytes += bytes;
             node.Files += files;
             node.Issues += issues;
-            if (node.Parent is { } parent)
+            if (bytes != 0 && node.Parent is { } parent)
                 dirty.Add(parent);
         }
     }
 
-    private static void Sort(HashSet<ScanNode> nodes)
+    // Keep path lookups current during a batch and sort each affected directory before relayout.
+    public void SortChanges()
     {
-        foreach (var node in nodes)
-            DiskScanner.Sort(node);
+        foreach (var node in dirty)
+        {
+            if (Contains(node))
+                DiskScanner.Sort(node);
+        }
+        dirty.Clear();
     }
 }

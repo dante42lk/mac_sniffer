@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using static WinSniffer.UiText;
 
 namespace WinSniffer;
 
@@ -73,7 +74,7 @@ internal static class TreemapLayout
                         continue;
 
                     var node = children[index];
-                    bool expanded = depth + 1 < levels && node.Children.Count > 0 &&
+                    bool expanded = depth + 1 < levels && node.IsDirectory && node.Children.Count > 0 &&
                         cell.Width >= 64 && cell.Height >= 55;
                     var tile = new MapCell(node, cell, depth, expanded);
                     cells.Add(tile);
@@ -125,7 +126,7 @@ internal sealed class TreemapView : Control
     private const TextFormatFlags LabelFlags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
         TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding;
 
-    public event Action<ScanNode>? ZoomRequested;
+    public event Action<ScanNode>? OpenRequested;
     public event Action<ScanNode, Point>? MenuRequested;
     public event Action<ScanNode?>? SelectionChanged;
     public static readonly Color Surface = Rgb(0x191B23);
@@ -136,34 +137,42 @@ internal sealed class TreemapView : Control
             ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         BackColor = Surface;
         TabStop = true;
-        AccessibleName = "Disk usage treemap";
-        AccessibleDescription = "Use the arrow keys to select a tile, Enter to open a folder, and Shift+F10 for actions.";
+        ApplyLanguage();
         tooltipTimer.Tick += (_, _) => ShowIdleTooltip();
+    }
+
+    public void ApplyLanguage()
+    {
+        AccessibleName = T("Disk usage treemap");
+        AccessibleDescription = T("Use the arrow keys to select a tile, Enter to open it, and Shift+F10 for actions.");
+        DismissTooltip();
+        Invalidate();
     }
 
     public void Display(ScanNode? node, int depth, string query, bool isScanning)
     {
         bool rebuild = root != node || levels != depth;
-        if (root != node)
-        {
+        string? selectionPath = root != node && root?.FullPath == node?.FullPath ? selected?.FullPath : null;
+        if (root != node && selectionPath is null)
             FocusTile(null);
-        }
         root = node;
         levels = depth;
         filter = query;
         scanning = isScanning;
         if (rebuild)
-            Rebuild();
+            Rebuild(selectionPath);
         else
             RefreshHover();
         Invalidate();
     }
 
-    private void Rebuild()
+    private void Rebuild(string? selectionPath = null)
     {
         var area = Rectangle.Inflate(ClientRectangle, -9, -9);
         cells = root is null ? [] : TreemapLayout.Build(root, area, levels);
-        if (selected is not null && !cells.Any(cell => cell.Node == selected))
+        if (selectionPath is not null)
+            FocusTile(cells.Find(cell => cell.Node.FullPath == selectionPath)?.Node);
+        else if (selected is not null && !cells.Any(cell => cell.Node == selected))
             FocusTile(null);
         RefreshHover();
     }
@@ -192,7 +201,7 @@ internal sealed class TreemapView : Control
                 { Unreadable: true } => "Windows denied access or could not read this folder",
                 _ => "This folder has no items to display"
             };
-            TextRenderer.DrawText(e.Graphics, empty, Font, ClientRectangle, Color.FromArgb(191, 204, 221),
+            TextRenderer.DrawText(e.Graphics, T(empty), Font, ClientRectangle, Color.FromArgb(191, 204, 221),
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             return;
         }
@@ -322,7 +331,7 @@ internal sealed class TreemapView : Control
         int padding = cell.Bounds.Width >= 44 ? 7 : 4;
         var label = new Rectangle(cell.Bounds.X + padding, cell.Bounds.Y + 2,
             cell.Bounds.Width - 2 * padding, Math.Min(23, cell.HeaderHeight - 4));
-        string size = cell.Node.Unreadable ? "Unreadable" : cell.Node.Skipped ? "Skipped" :
+        string size = cell.Node.Unreadable ? T("Unreadable") : cell.Node.Skipped ? T("Skipped") :
             ScanNode.FormatSize(cell.Node.Bytes);
         if (cell.Expanded)
         {
@@ -374,37 +383,57 @@ internal sealed class TreemapView : Control
     private static Size MeasureLabel(Graphics graphics, string text, Font font) =>
         TextRenderer.MeasureText(graphics, text, font, Size.Empty, LabelFlags & ~TextFormatFlags.EndEllipsis);
 
-    private ScanNode? Hit(Point point) => cells.LastOrDefault(cell => cell.Bounds.Contains(point))?.Node;
+    private ScanNode? Hit(Point point)
+    {
+        for (int index = cells.Count - 1; index >= 0; index--)
+        {
+            if (cells[index].Bounds.Contains(point))
+                return cells[index].Node;
+        }
+        return null;
+    }
+
+    private void InvalidateTile(ScanNode? node)
+    {
+        if (node is null)
+            return;
+        foreach (var cell in cells)
+        {
+            if (cell.Node != node)
+                continue;
+            Invalidate(cell.Bounds);
+            return;
+        }
+    }
 
     public static string Describe(ScanNode node) =>
-        $"{node.FullPath}\n{ScanNode.FormatSize(node.Bytes)} allocated" +
-        (node.IsDirectory ? $" · {node.Files:N0} files" : "") +
-        (node.Skipped ? "\nLink, mount point, or cloud placeholder skipped" : "") +
-        (node.Issues > 0 ? $"\n{node.Issues:N0} unreadable" : "");
+        $"{node.FullPath}\n{F("{0} allocated", ScanNode.FormatSize(node.Bytes))}" +
+        (node.IsDirectory ? $" · {Unit(node.Files, "file")}" : "") +
+        (node.Skipped ? $"\n{T("Link, mount point, or cloud placeholder skipped")}" : "") +
+        (node.Issues > 0 ? $"\n{F("{0:N0} unreadable", node.Issues)}" : "");
 
     internal static string DescribeHover(ScanNode node, DateTime now) =>
         Describe(node) +
-        $"\n\nCreation: {FormatAge(node.Times.Created, now)}" +
-        $"\nModified: {FormatAge(node.Times.Modified, now)}" +
-        $"\nAccessed: {FormatAge(node.Times.Accessed, now)}";
+        $"\n\n{T("Creation")}: {FormatAge(node.Times.Created, now)}" +
+        $"\n{T("Modified")}: {FormatAge(node.Times.Modified, now)}" +
+        $"\n{T("Accessed")}: {FormatAge(node.Times.Accessed, now)}";
 
     private static string FormatAge(DateTime timestamp, DateTime now)
     {
         if (timestamp <= DateTime.FromFileTimeUtc(0))
-            return "Unavailable";
+            return T("Unavailable");
 
         TimeSpan difference = now - timestamp;
         TimeSpan age = difference.Duration();
         if (age.TotalSeconds < 1)
-            return "just now";
+            return T("just now");
         string text = age.Days >= 365 ? Units(age.Days / 365, "year", age.Days % 365, "day")
             : age.Days > 0 ? Units(age.Days, "day", age.Hours, "hour")
             : age.Hours > 0 ? Units(age.Hours, "hour", age.Minutes, "minute")
             : age.Minutes > 0 ? Units(age.Minutes, "minute", age.Seconds, "second")
             : Unit(age.Seconds, "second");
-        return difference < TimeSpan.Zero ? "in " + text : text + " ago";
+        return F(difference < TimeSpan.Zero ? "in {0}" : "{0} ago", text);
 
-        static string Unit(int count, string name) => $"{count} {name}{(count == 1 ? "" : "s")}";
         static string Units(int count, string name, int remainder, string next) =>
             Unit(count, name) + (remainder > 0 ? " " + Unit(remainder, next) : "");
     }
@@ -419,6 +448,7 @@ internal sealed class TreemapView : Control
         // Live snapshots replace the nodes even when the cursor is still over the same path.
         bool sameItem = changed && !moved && node is not null && hovered is not null &&
             string.Equals(node.FullPath, hovered.FullPath, StringComparison.Ordinal);
+        var previous = hovered;
         hovered = node;
         if (!sameItem)
         {
@@ -427,7 +457,10 @@ internal sealed class TreemapView : Control
                 tooltipTimer.Start();
         }
         if (changed)
-            Invalidate();
+        {
+            InvalidateTile(previous);
+            InvalidateTile(node);
+        }
     }
 
     private void ShowIdleTooltip()
@@ -454,9 +487,11 @@ internal sealed class TreemapView : Control
     {
         if (selected == node)
             return;
+        var previous = selected;
         selected = node;
         SelectionChanged?.Invoke(node);
-        Invalidate();
+        InvalidateTile(previous);
+        InvalidateTile(node);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -477,8 +512,6 @@ internal sealed class TreemapView : Control
         base.OnMouseDown(e);
         DismissTooltip();
         Focus();
-        if (scanning)
-            return;
         var target = Hit(e.Location);
         FocusTile(target);
         if (e.Button == MouseButtons.Right && target is not null)
@@ -486,8 +519,8 @@ internal sealed class TreemapView : Control
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e)
     {
-        if (!scanning && e.Button == MouseButtons.Left && Hit(e.Location) is { IsDirectory: true, Skipped: false } target)
-            ZoomRequested?.Invoke(target);
+        if (e.Button == MouseButtons.Left && Hit(e.Location) is { Skipped: false } target)
+            OpenRequested?.Invoke(target);
     }
 
     protected override bool IsInputKey(Keys keyData) => (keyData & Keys.KeyCode) is
@@ -496,7 +529,7 @@ internal sealed class TreemapView : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (scanning || cells.Count == 0)
+        if (cells.Count == 0)
             return;
 
         int index = cells.FindIndex(cell => cell.Node == selected);
@@ -506,9 +539,9 @@ internal sealed class TreemapView : Control
             FocusTile(cells[index < 0 ? 0 : (index + step + cells.Count) % cells.Count].Node);
             e.Handled = true;
         }
-        else if (e.KeyCode == Keys.Enter && selected is { IsDirectory: true, Skipped: false } folder)
+        else if (e.KeyCode == Keys.Enter && selected is { Skipped: false } item)
         {
-            ZoomRequested?.Invoke(folder);
+            OpenRequested?.Invoke(item);
             e.Handled = true;
         }
         else if ((e.KeyCode == Keys.Apps || e.Shift && e.KeyCode == Keys.F10) && index >= 0)
