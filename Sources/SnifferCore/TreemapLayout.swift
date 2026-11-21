@@ -9,10 +9,13 @@ public struct TreemapOptions: Sendable {
     public var minChildSide: CGFloat = 3
     /// A directory smaller than this (either side) is drawn as a leaf.
     public var minSideForChildren: CGFloat = 28
-    /// Layout-only weight of an unreadable directory whose size is 0, as a fraction of the real size of the
-    /// parent it is laid out in (at least 1 byte; exactly 1 when the parent has no real size), so it gets a
-    /// small visible cell. 0 (the default) leaves such directories out. Never changes `FileNode.size`.
+    /// Layout-only weight shared by all unreadable, zero-size directories of one parent, as a fraction of
+    /// that parent's real size (each at least 1 byte; exactly 1 when the parent has no real size), so they
+    /// get small visible cells. 0 (the default) leaves such directories out. Never changes `FileNode.size`.
     public var unreadableFraction: Double = 0
+    /// How many levels below the root are drawn. 1: only the root's children, as leaves. Directories at
+    /// this depth are drawn as solid leaves. Unlimited by default.
+    public var maxDepth: Int = .max
 
     public init() {}
 }
@@ -34,7 +37,7 @@ public enum TreemapLayout {
         let bounds = sanitized(rect)
         var cells: [TreemapCell] = []
         cells.append(TreemapCell(node: root, rect: bounds, depth: 0,
-                                 showsChildren: showsChildren(root, bounds, options)))
+                                 showsChildren: showsChildren(root, bounds, options, depth: 0)))
         // Indices of emitted cells whose children still need laying out. Explicit stack: no recursion depth.
         var pending: [Int] = cells[0].showsChildren ? [0] : []
         var items: [(node: FileNode, area: Double)] = []
@@ -47,7 +50,7 @@ public enum TreemapLayout {
             items.removeAll(keepingCapacity: true)
             var total: Double = 0
             // Unreadable folders have size 0, so the parent's size is the sum of its real children.
-            let unreadableWeight = unreadableWeight(inParentOfSize: parent.node.size, options)
+            let unreadableWeight = unreadableWeight(in: parent.node, options)
             for child in parent.node.children {
                 let weight = child.size > 0 ? child.size : (isEmptyUnreadable(child) ? unreadableWeight : 0)
                 guard weight > 0 else { continue }
@@ -60,7 +63,7 @@ public enum TreemapLayout {
             for i in items.indices { items[i].area *= scale }
 
             squarify(items, in: content, minSide: options.minChildSide) { node, childRect in
-                let shows = showsChildren(node, childRect, options)
+                let shows = showsChildren(node, childRect, options, depth: depth)
                 cells.append(TreemapCell(node: node, rect: childRect, depth: depth, showsChildren: shows))
                 if shows { pending.append(cells.count - 1) }
             }
@@ -93,14 +96,19 @@ public enum TreemapLayout {
     }
 
     /// 0 when unreadable folders are hidden.
-    private static func unreadableWeight(inParentOfSize size: Int64, _ options: TreemapOptions) -> Int64 {
+    /// The fraction is shared by all of the parent's unreadable folders, so many of them cannot crowd out
+    /// real content.
+    private static func unreadableWeight(in parent: FileNode, _ options: TreemapOptions) -> Int64 {
         guard options.unreadableFraction > 0 else { return 0 }
-        guard size > 0 else { return 1 }
-        return max(1, Int64(Double(size) * options.unreadableFraction))
+        guard parent.size > 0 else { return 1 }
+        let count = parent.children.reduce(0) { $0 + (isEmptyUnreadable($1) ? 1 : 0) }
+        guard count > 0 else { return 0 }
+        return max(1, Int64(Double(parent.size) * options.unreadableFraction / Double(count)))
     }
 
-    private static func showsChildren(_ node: FileNode, _ rect: CGRect, _ options: TreemapOptions) -> Bool {
-        guard node.isDirectory, !node.children.isEmpty,
+    private static func showsChildren(_ node: FileNode, _ rect: CGRect, _ options: TreemapOptions,
+                                      depth: Int) -> Bool {
+        guard depth < options.maxDepth, node.isDirectory, !node.children.isEmpty,
               node.size > 0 || (options.unreadableFraction > 0 && node.children.contains(where: isEmptyUnreadable)),
               rect.width >= options.minSideForChildren, rect.height >= options.minSideForChildren else { return false }
         let content = contentRect(of: rect, options)

@@ -36,6 +36,11 @@ struct MacSnifferApp: App {
                     .keyboardShortcut("]", modifiers: .command).disabled(!model.canGoForward)
                 Button("Up") { model.goUp() }
                     .keyboardShortcut(.upArrow, modifiers: .command).disabled(!model.canGoUp)
+                Divider()
+                Button("Less Detail") { model.showLessDetail() }
+                    .keyboardShortcut("-", modifiers: .command).disabled(!model.canShowLessDetail)
+                Button("More Detail") { model.showMoreDetail() }
+                    .keyboardShortcut("=", modifiers: .command).disabled(!model.canShowMoreDetail)
             }
             SelectionCommands(model: model)
         }

@@ -118,6 +118,48 @@ private func sampleTree() -> FileNode {
         }
     }
 
+    @Test func unreadableFoldersShareOneFraction() {
+        let builder = ScanTreeBuilder(rootPath: "/r")
+        builder.apply(DirectoryListing(id: 0, path: "/r", entries:
+            [ScannedEntry(name: "real", size: 1_000_000, directoryID: nil)]
+            + (1...20).map { ScannedEntry(name: "locked\($0)", size: 0, directoryID: $0) }, unreadable: false))
+        for id in 1...20 {
+            builder.apply(DirectoryListing(id: id, path: "/r/locked\(id)", entries: [], unreadable: true))
+        }
+        let root = builder.root
+        var options = TreemapOptions()
+        options.unreadableFraction = 0.03
+        options.minChildSide = 0
+        let cells = TreemapLayout.layout(root: root, in: CGRect(x: 0, y: 0, width: 1000, height: 1000),
+                                         options: options)
+        let lockedArea = cells.filter { $0.node.isUnreadable }.reduce(0.0) { $0 + $1.rect.width * $1.rect.height }
+        let realArea = cells.first { $0.node.name == "real" }.map { $0.rect.width * $0.rect.height } ?? 0
+        #expect(cells.filter { $0.node.isUnreadable }.count == 20)
+        #expect(lockedArea < 0.04 * realArea)
+    }
+
+    @Test func maxDepthStopsNesting() {
+        let root = T.dir("/r", [
+            .dir("a", [.dir("b", [.file("deep", 600)]), .file("f", 400)]),
+        ]).build()
+        var options = TreemapOptions()
+        let rect = CGRect(x: 0, y: 0, width: 800, height: 600)
+
+        options.maxDepth = 1
+        var cells = TreemapLayout.layout(root: root, in: rect, options: options)
+        #expect(cells.map(\.node.name) == ["/r", "a"])
+        #expect(cells[1].showsChildren == false)
+
+        options.maxDepth = 2
+        cells = TreemapLayout.layout(root: root, in: rect, options: options)
+        #expect(Set(cells.map(\.node.name)) == ["/r", "a", "b", "f"])
+        #expect(cells.first { $0.node.name == "b" }?.showsChildren == false)
+
+        options.maxDepth = .max
+        cells = TreemapLayout.layout(root: root, in: rect, options: options)
+        #expect(cells.contains { $0.node.name == "deep" })
+    }
+
     @Test func smallDirectoryIsLeaf() throws {
         // "small" gets ~1% of a 400x300 area: well under 28pt on at least one side.
         let root = T.dir("/r", [

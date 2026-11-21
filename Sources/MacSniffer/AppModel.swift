@@ -22,6 +22,14 @@ enum FullDiskAccessBannerKind: Equatable {
     private(set) var volumeFreeBytes: Int64?
     private(set) var volumeTotalBytes: Int64?
     var filterText = ""
+    /// How many folder levels the map draws below the zoomed folder; deeper folders are solid blocks.
+    nonisolated static let defaultDetailLevel = 2
+    static let detailLevels = 1...8
+    var detailLevel = AppModel.defaultDetailLevel
+    var canShowLessDetail: Bool { detailLevel > Self.detailLevels.lowerBound }
+    var canShowMoreDetail: Bool { detailLevel < Self.detailLevels.upperBound }
+    func showLessDetail() { if canShowLessDetail { detailLevel -= 1 } }
+    func showMoreDetail() { if canShowMoreDetail { detailLevel += 1 } }
     var selection: FileNode?
     var hovered: FileNode?
     /// Node under the pointer when a context menu opens.
@@ -51,7 +59,8 @@ enum FullDiskAccessBannerKind: Equatable {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var rootURL: URL?
 
-    private static let revisionInterval: Duration = .milliseconds(200)
+    /// How often the map and the status bar are refreshed while a scan is running.
+    private static let revisionInterval: Duration = .milliseconds(400)
 
     var canGoBack: Bool { history.canGoBack }
     var canGoForward: Bool { history.canGoForward }
@@ -159,10 +168,11 @@ enum FullDiskAccessBannerKind: Equatable {
             for await batch in scanner.listings() {
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 builder.apply(batch)
-                self.progress = builder.progress
-                if self.unreadableCount != builder.unreadableCount { self.unreadableCount = builder.unreadableCount }
+                // Batches arrive ~20 times a second; redrawing the map and status text that often only burns CPU.
                 if ContinuousClock.now - lastBump >= Self.revisionInterval {
                     lastBump = .now
+                    self.progress = builder.progress
+                    if self.unreadableCount != builder.unreadableCount { self.unreadableCount = builder.unreadableCount }
                     self.treeRevision += 1
                 }
             }
@@ -276,13 +286,14 @@ enum FullDiskAccessBannerKind: Equatable {
     }
 
     /// Re-reads free space off the main thread; ignored if a new scan started meanwhile.
-    private func refreshVolumeCapacity() {
+    /// Re-reads the scanned volume's free space off the main thread; called once a second by the window.
+    func refreshVolumeCapacity() {
         guard let url = rootURL else { return }
         let token = generation
         Task { [weak self] in
             let capacity = await Task.detached { Self.volumeCapacity(of: url) }.value
             guard let self, self.generation == token, self.volumeTotalBytes != nil else { return }
-            self.volumeFreeBytes = capacity.free
+            if self.volumeFreeBytes != capacity.free { self.volumeFreeBytes = capacity.free }
         }
     }
 
@@ -295,7 +306,11 @@ enum FullDiskAccessBannerKind: Equatable {
     }
 
     private nonisolated static func volumeCapacity(of url: URL) -> (free: Int64?, total: Int64?) {
-        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
+        // A URL caches its resource values, so re-reading through the same URL returns the first answer
+        // forever. Ask through a fresh URL with an empty cache every time.
+        var fresh = URL(fileURLWithPath: url.path)
+        fresh.removeAllCachedResourceValues()
+        let values = try? fresh.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
                                                        .volumeTotalCapacityKey])
         return (values?.volumeAvailableCapacityForImportantUsage,
                 values?.volumeTotalCapacity.map(Int64.init))

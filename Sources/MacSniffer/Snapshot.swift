@@ -12,6 +12,8 @@ enum SnapshotCommand {
         var zoom: String?
         var filter = ""
         var size = CGSize(width: 1400, height: 900)
+        var depth = 2
+        var dark = true
     }
 
     struct Failure: Error { let message: String }
@@ -44,6 +46,8 @@ enum SnapshotCommand {
     static func parse(_ args: [String]) throws -> Options {
         var positional: [String] = []
         var zoom: String?, filter = "", size = CGSize(width: 1400, height: 900)
+        var depth = AppModel.defaultDetailLevel
+        var dark = true
         var i = 0
         func value(_ flag: String) throws -> String {
             i += 1
@@ -54,6 +58,17 @@ enum SnapshotCommand {
             switch args[i] {
             case "--zoom": zoom = try value("--zoom")
             case "--filter": filter = try value("--filter")
+            case "--appearance":
+                let name = try value("--appearance")
+                guard name == "dark" || name == "light" else {
+                    throw Failure(message: "--appearance must be dark or light")
+                }
+                dark = name == "dark"
+            case "--depth":
+                guard let d = Int(try value("--depth")), d >= 1 else {
+                    throw Failure(message: "--depth must be a positive number")
+                }
+                depth = d
             case "--size":
                 let parts = try value("--size").split(separator: "x").compactMap { Double($0) }
                 guard parts.count == 2, parts.allSatisfy({ $0 >= 50 }) else {
@@ -65,9 +80,9 @@ enum SnapshotCommand {
             i += 1
         }
         guard positional.count == 2 else {
-            throw Failure(message: "usage: --snapshot <scanPath> <outPNG> [--zoom <path>] [--filter <text>] [--size WxH]")
+            throw Failure(message: "usage: --snapshot <scanPath> <outPNG> [--zoom <path>] [--filter <text>] [--size WxH] [--depth N] [--appearance dark|light]")
         }
-        return Options(scanPath: positional[0], output: positional[1], zoom: zoom, filter: filter, size: size)
+        return Options(scanPath: positional[0], output: positional[1], zoom: zoom, filter: filter, size: size, depth: depth, dark: dark)
     }
 
     @MainActor
@@ -94,11 +109,12 @@ enum SnapshotCommand {
 
         let size = options.size
         let cells = TreemapLayout.layout(root: node, in: CGRect(origin: .zero, size: size),
-                                         options: treemapOptions())
+                                         options: treemapOptions(detail: options.depth))
         let filter = options.filter
+        let palette = TreemapPalette.forScheme(options.dark ? .dark : .light)
         let view = Canvas { ctx, size in
             drawTreemap(ctx, cells: cells, size: size, filter: filter, hovered: nil, selection: nil,
-                        accent: .accentColor)
+                        accent: .accentColor, palette: palette)
         }
         .frame(width: size.width, height: size.height)
 

@@ -23,6 +23,13 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 900, minHeight: 600)
+        .task {
+            // Keep the free-space readout live while files are trashed, emptied or written elsewhere.
+            while !Task.isCancelled {
+                model.refreshVolumeCapacity()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.updateFullDiskAccess(granted: FullDiskAccess.isGranted())
         }
@@ -56,6 +63,17 @@ struct ContentView: View {
                 if model.scanState == .scanning {
                     Button { model.stopScan() } label: { Label("Stop", systemImage: "stop.circle") }
                 }
+            }
+            ToolbarItemGroup {
+                Button { model.showLessDetail() } label: { Label("Less Detail", systemImage: "square.grid.2x2") }
+                    .disabled(!model.canShowLessDetail)
+                    .help("Show fewer folder levels")
+                Button { model.showMoreDetail() } label: { Label("More Detail", systemImage: "square.grid.3x3") }
+                    .disabled(!model.canShowMoreDetail)
+                    .help("Show more folder levels")
+            }
+            // Its own item: inside a button group the field is laid out underneath the buttons.
+            ToolbarItem {
                 TextField("Filter by name", text: $model.filterText)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 180)

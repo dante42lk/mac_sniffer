@@ -5,21 +5,100 @@ import SwiftUI
 
 // MARK: - Drawing (shared by the live view and the offscreen snapshot)
 
-enum TreemapPalette {
-    static let folder = Color(red: 0xE8 / 255, green: 0xB7 / 255, blue: 0x7A / 255)
-    static let header = Color(red: 0xD9 / 255, green: 0x9A / 255, blue: 0x4E / 255)
-    static let file = Color(red: 0x5B / 255, green: 0x9B / 255, blue: 0xD5 / 255)
-    static let unreadable = Color(red: 0x9A / 255, green: 0x9A / 255, blue: 0x9A / 255)
-    static let border = Color.black.opacity(0.45)
-    static let labelDark = Color(red: 0.08, green: 0.09, blue: 0.11)
-    static let background = Color(red: 0.17, green: 0.17, blue: 0.18)
+/// Frosted-glass palette: translucent tints that sit on a blurred backdrop, so every colour is chosen per
+/// appearance to keep labels legible.
+struct TreemapPalette: Equatable {
+    var folder: [Color]        // solid (leaf) folder pane: lit corner, body, shaded corner
+    var file: [Color]
+    var folderLabel: Color
+    var fileLabel: Color
+    var frame: Color           // open folder pane; nested frames stack and deepen
+    var unreadable: Color
+    var hatch: Color
+    var rim: Color             // hairline around each pane
+    var highlight: Color       // lit top edge
+    var label: Color
+    var sublabel: Color
+    var backdropTop: Color     // stand-in for the blurred desktop, used by the offscreen snapshot only
+    var backdropBottom: Color
+    var grain: Double
+
+    static let dark = TreemapPalette(
+        folder: satinSand, file: satinSlate, folderLabel: sandInk, fileLabel: slateInk,
+        frame: Color(red: 1.0, green: 0.86, blue: 0.68).opacity(0.075),
+        unreadable: Color.white.opacity(0.09),
+        hatch: Color.white.opacity(0.13),
+        rim: Color.black.opacity(0.38),
+        highlight: Color.white.opacity(0.30),
+        label: Color.white.opacity(0.94),
+        sublabel: Color.white.opacity(0.66),
+        backdropTop: Color(red: 0.16, green: 0.18, blue: 0.24),
+        backdropBottom: Color(red: 0.09, green: 0.10, blue: 0.13),
+        grain: 0.10)
+
+    static let light = TreemapPalette(
+        folder: satinSand, file: satinSlate, folderLabel: sandInk, fileLabel: slateInk,
+        frame: Color.white.opacity(0.34),
+        unreadable: Color.black.opacity(0.10),
+        hatch: Color.black.opacity(0.14),
+        rim: Color.black.opacity(0.20),
+        highlight: Color.white.opacity(0.85),
+        label: Color.black.opacity(0.86),
+        sublabel: Color.black.opacity(0.58),
+        backdropTop: Color(red: 0.90, green: 0.92, blue: 0.95),
+        backdropBottom: Color(red: 0.80, green: 0.83, blue: 0.88),
+        grain: 0.07)
+
+    static func forScheme(_ scheme: ColorScheme) -> TreemapPalette { scheme == .dark ? dark : light }
+
+    // Soft satin tones: warm sand for folders, cool slate for files, each shading from a lit corner to a
+    // shadowed one. Slightly translucent so the frosted backdrop still comes through.
+    private static let satinSand: [Color] = [
+        Color(red: 0.94, green: 0.84, blue: 0.70).opacity(0.94),
+        Color(red: 0.83, green: 0.70, blue: 0.56).opacity(0.92),
+        Color(red: 0.66, green: 0.52, blue: 0.40).opacity(0.92),
+    ]
+    private static let satinSlate: [Color] = [
+        Color(red: 0.60, green: 0.65, blue: 0.77).opacity(0.94),
+        Color(red: 0.46, green: 0.48, blue: 0.62).opacity(0.92),
+        Color(red: 0.32, green: 0.31, blue: 0.46).opacity(0.92),
+    ]
+    private static let sandInk = Color(red: 0.16, green: 0.11, blue: 0.07)
+    private static let slateInk = Color.white.opacity(0.96)
 }
 
-/// Layout options of the live map and the snapshot: an unreadable, zero-size folder gets about 3 % of its
+/// Fine monochrome noise tile that gives the panes their frosted texture.
+@MainActor private let grainTile: Image? = {
+    let side = 128
+    var generator = SystemRandomNumberGenerator()
+    var pixels = [UInt8](repeating: 0, count: side * side * 4)
+    for i in 0..<(side * side) {
+        let v = UInt8.random(in: 0...255, using: &generator)
+        pixels[i * 4] = v; pixels[i * 4 + 1] = v; pixels[i * 4 + 2] = v; pixels[i * 4 + 3] = 255
+    }
+    guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+          let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32,
+                              bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                              bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                              provider: provider, decode: nil, shouldInterpolate: false,
+                              intent: .defaultIntent) else { return nil }
+    return Image(decorative: image, scale: 2)
+}()
+
+/// The rounded pane a cell is drawn as: siblings are separated by a thin gap that lets the backdrop through.
+private func paneShape(_ rect: CGRect) -> (rect: CGRect, path: Path, radius: CGFloat) {
+    let inset: CGFloat = min(rect.width, rect.height) > 6 ? 1 : 0.25
+    let r = rect.insetBy(dx: inset, dy: inset)
+    let radius = min(6, min(r.width, r.height) / 3.5)
+    return (r, Path(roundedRect: r, cornerRadius: radius, style: .continuous), radius)
+}
+
+/// Layout options of the live map and the snapshot: an unreadable, zero-size folder gets about 1 % (shared) of its
 /// parent's size so it shows as a small, labelled, hatched cell instead of disappearing.
-func treemapOptions() -> TreemapOptions {
+func treemapOptions(detail: Int) -> TreemapOptions {
     var options = TreemapOptions()
-    options.unreadableFraction = 0.03
+    options.maxDepth = detail
+    options.unreadableFraction = 0.01
     return options
 }
 
@@ -28,66 +107,112 @@ private func isDimmed(_ cell: TreemapCell, filter: String) -> Bool {
     !filter.isEmpty && !cell.showsChildren && !cell.node.name.localizedCaseInsensitiveContains(filter)
 }
 
-/// Paints background, fills, borders and labels. Depends only on the cells, size and filter.
-func drawTreemapBase(_ ctx: GraphicsContext, cells: [TreemapCell], size: CGSize, filter: String) {
-    ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(TreemapPalette.background))
-    for cell in cells {
-        let rect = cell.rect
-        let node = cell.node
-        var c = ctx
-        if isDimmed(cell, filter: filter) { c.opacity = 0.25 }
+/// Paints the panes, their frosted texture and the labels. Depends only on the cells, size, filter and
+/// palette. `backdrop` paints a stand-in for the blurred desktop (the live view sits on a real blur instead).
+@MainActor
+func drawTreemapBase(_ ctx: GraphicsContext, cells: [TreemapCell], size: CGSize, filter: String,
+                     palette: TreemapPalette, backdrop: Bool) {
+    let bounds = CGRect(origin: .zero, size: size)
+    if backdrop {
+        ctx.fill(Path(bounds), with: .linearGradient(
+            Gradient(colors: [palette.backdropTop, palette.backdropBottom]),
+            startPoint: .zero, endPoint: CGPoint(x: size.width * 0.3, y: size.height)))
+    }
 
-        if cell.showsChildren {
-            c.fill(Path(rect), with: .color(TreemapPalette.folder))
-            let strip = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 16)
-            c.fill(Path(strip), with: .color(TreemapPalette.header))
-            c.stroke(Path(CGRect(x: strip.minX, y: strip.maxY, width: strip.width, height: 0)),
-                     with: .color(TreemapPalette.border), lineWidth: 0.5)
-            if strip.width > 36 {
-                let avail = strip.width - 8
-                let titles = ["\(node.name) — \(formatBytes(node.size))", node.name]
-                for title in titles {
-                    // Prefer the full "name — size"; fall back to the name alone rather than clipping the size.
-                    let isLast = title == titles.last
-                    if let text = fitted(c, title, size: 11, weight: .semibold, color: TreemapPalette.labelDark,
-                                         maxWidth: avail, middle: isLast, allowShortening: isLast) {
-                        c.draw(text, at: CGPoint(x: strip.minX + 4, y: strip.midY), anchor: .leading)
-                        break
-                    }
-                }
-            }
-        } else if node.isDirectory && node.isUnreadable {
-            c.fill(Path(rect), with: .color(TreemapPalette.unreadable))
+    // Pass 1: glass panes, back to front.
+    for cell in cells {
+        let node = cell.node
+        let (rect, path, _) = paneShape(cell.rect)
+        var c = ctx
+        if isDimmed(cell, filter: filter) { c.opacity = 0.22 }
+
+        let unreadable = !cell.showsChildren && node.isDirectory && node.isUnreadable
+        if !cell.showsChildren && !unreadable {
+            // Satin sweep from the lit top-left corner to the shaded bottom-right, like folded paper.
+            c.fill(path, with: .linearGradient(
+                Gradient(stops: zip(node.isDirectory ? palette.folder : palette.file, [0, 0.45, 1])
+                    .map { Gradient.Stop(color: $0, location: $1) }),
+                startPoint: CGPoint(x: rect.minX, y: rect.minY), endPoint: CGPoint(x: rect.maxX, y: rect.maxY)))
+        }
+        let tint = cell.showsChildren ? palette.frame : unreadable ? palette.unreadable : Color.clear
+        // Lit from above: slightly denser at the top, thinning towards the bottom.
+        c.fill(path, with: .linearGradient(
+            Gradient(colors: [tint, tint.opacity(cell.showsChildren ? 0.8 : 0.72)]),
+            startPoint: CGPoint(x: rect.midX, y: rect.minY), endPoint: CGPoint(x: rect.midX, y: rect.maxY)))
+
+        if unreadable {
             var h = c
-            h.clip(to: Path(rect))
+            h.clip(to: path)
             var hatch = Path()
             var x = rect.minX - rect.height
             while x < rect.maxX {
                 hatch.move(to: CGPoint(x: x, y: rect.maxY))
                 hatch.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
-                x += 6
+                x += 7
             }
-            h.stroke(hatch, with: .color(.black.opacity(0.22)), lineWidth: 1)
-        } else {
-            c.fill(Path(rect), with: .color(node.isDirectory ? TreemapPalette.folder : TreemapPalette.file))
+            h.stroke(hatch, with: .color(palette.hatch), lineWidth: 1)
         }
-        c.stroke(Path(rect.insetBy(dx: 0.25, dy: 0.25)), with: .color(TreemapPalette.border), lineWidth: 0.5)
 
-        if !cell.showsChildren { drawLeafLabel(c, cell) }
+        guard rect.width > 5, rect.height > 5 else { continue }
+        c.stroke(path, with: .color(palette.rim), lineWidth: 0.5)
+        // Bright top edge fading out down the sides, like light catching the rim of a pane.
+        let inner = rect.insetBy(dx: 0.75, dy: 0.75)
+        let innerRadius = min(5.5, min(inner.width, inner.height) / 3.5)
+        c.stroke(Path(roundedRect: inner, cornerRadius: innerRadius, style: .continuous),
+                 with: .linearGradient(Gradient(colors: [palette.highlight, palette.highlight.opacity(0)]),
+                                       startPoint: CGPoint(x: rect.midX, y: rect.minY),
+                                       endPoint: CGPoint(x: rect.midX, y: rect.minY + min(rect.height, 46))),
+                 lineWidth: 1)
+    }
+
+    // Frosted grain over all the glass.
+    if let grainTile {
+        var g = ctx
+        g.blendMode = .overlay
+        g.opacity = palette.grain
+        g.fill(Path(bounds), with: .tiledImage(grainTile))
+    }
+
+    // Pass 2: labels stay crisp on top of the grain.
+    for cell in cells {
+        var c = ctx
+        if isDimmed(cell, filter: filter) { c.opacity = 0.3 }
+        if cell.showsChildren {
+            let rect = cell.rect
+            let node = cell.node
+            let strip = CGRect(x: rect.minX, y: rect.minY + 1, width: rect.width, height: 16)
+            guard strip.width > 36 else { continue }
+            let avail = strip.width - 12
+            let titles = ["\(node.name) — \(formatBytes(node.size))", node.name]
+            for title in titles {
+                // Prefer the full "name — size"; fall back to the name alone rather than clipping the size.
+                let isLast = title == titles.last
+                if let text = fitted(c, title, size: 11, weight: .semibold, color: palette.label,
+                                     maxWidth: avail, middle: isLast, allowShortening: isLast) {
+                    c.draw(text, at: CGPoint(x: strip.minX + 7, y: strip.midY), anchor: .leading)
+                    break
+                }
+            }
+        } else {
+            drawLeafLabel(c, cell, palette)
+        }
     }
 }
 
-private func drawLeafLabel(_ ctx: GraphicsContext, _ cell: TreemapCell) {
+private func drawLeafLabel(_ ctx: GraphicsContext, _ cell: TreemapCell, _ palette: TreemapPalette) {
+    let unreadable = cell.node.isDirectory && cell.node.isUnreadable
+    let ink = unreadable ? palette.label : cell.node.isDirectory ? palette.folderLabel : palette.fileLabel
     let rect = cell.rect
     guard rect.width >= 36, rect.height >= 22 else { return }
     let fontSize: CGFloat = rect.width >= 80 ? 11 : 10
     let maxWidth = rect.width - 8
     let twoLines = rect.height >= 34
-    let name = fitted(ctx, cell.node.name, size: fontSize, weight: .medium, color: TreemapPalette.labelDark,
+    let name = fitted(ctx, cell.node.name, size: fontSize, weight: .medium, color: ink,
                       maxWidth: maxWidth, middle: true)
+    let sizeLabel = cell.node.isUnreadable && cell.node.size == 0 ? "No access" : formatBytes(cell.node.size)
     let sizeText = twoLines
-        ? fitted(ctx, formatBytes(cell.node.size), size: fontSize, weight: .regular,
-                 color: TreemapPalette.labelDark.opacity(0.75), maxWidth: maxWidth, middle: false)
+        ? fitted(ctx, sizeLabel, size: fontSize, weight: .regular,
+                 color: ink.opacity(0.7), maxWidth: maxWidth, middle: false)
         : nil
     let lineHeight = fontSize + 3
     let total = (name != nil ? lineHeight : 0) + (sizeText != nil ? lineHeight : 0)
@@ -139,18 +264,20 @@ func drawTreemapOverlay(_ ctx: GraphicsContext, cells: [TreemapCell], hovered: F
         return cells.last { $0.node === node }?.rect
     }
     if let r = rect(of: selection) {
-        ctx.stroke(Path(r.insetBy(dx: 1, dy: 1)), with: .color(accent), lineWidth: 2)
+        ctx.stroke(paneShape(r).path, with: .color(accent), lineWidth: 2.5)
     }
     if let r = rect(of: hovered) {
-        ctx.stroke(Path(r.insetBy(dx: 1, dy: 1)), with: .color(.black.opacity(0.5)), lineWidth: 4)
-        ctx.stroke(Path(r.insetBy(dx: 1, dy: 1)), with: .color(.white), lineWidth: 2)
+        let pane = paneShape(r).path
+        ctx.fill(pane, with: .color(.white.opacity(0.10)))
+        ctx.stroke(pane, with: .color(.white.opacity(0.9)), lineWidth: 1.5)
     }
 }
 
-/// Everything in one pass; used by the snapshot.
+/// Everything in one pass, on a stand-in backdrop; used by the snapshot.
+@MainActor
 func drawTreemap(_ ctx: GraphicsContext, cells: [TreemapCell], size: CGSize, filter: String,
-                 hovered: FileNode?, selection: FileNode?, accent: Color) {
-    drawTreemapBase(ctx, cells: cells, size: size, filter: filter)
+                 hovered: FileNode?, selection: FileNode?, accent: Color, palette: TreemapPalette) {
+    drawTreemapBase(ctx, cells: cells, size: size, filter: filter, palette: palette, backdrop: true)
     drawTreemapOverlay(ctx, cells: cells, hovered: hovered, selection: selection, accent: accent)
 }
 
@@ -168,25 +295,56 @@ extension FocusedValues {
     }
 }
 
+/// The blurred desktop behind the window, which the translucent panes sit on.
+private struct FrostedBackdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState   // no live blur while the window is in the background
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
 /// The expensive layer: redrawn only when the layout token, size or filter changes (not on hover).
 private struct TreemapBaseLayer: View, Equatable {
     let cells: [TreemapCell]
     let token: Int
     let size: CGSize
     let filter: String
+    let palette: TreemapPalette
 
-    nonisolated static func == (a: Self, b: Self) -> Bool { a.token == b.token && a.size == b.size && a.filter == b.filter }
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.token == b.token && a.size == b.size && a.filter == b.filter && a.palette == b.palette
+    }
 
     var body: some View {
-        Canvas { ctx, size in drawTreemapBase(ctx, cells: cells, size: size, filter: filter) }
+        Canvas { ctx, size in
+            drawTreemapBase(ctx, cells: cells, size: size, filter: filter, palette: palette, backdrop: false)
+        }
     }
 }
 
 /// Cheap layer with the selection and hover outlines. Takes both as inputs so changes in the parent's body redraw it.
-private struct TreemapOverlayLayer: View {
+private struct TreemapOverlayLayer: View, Equatable {
     let cells: [TreemapCell]
+    let token: Int
     let hovered: FileNode?
     let selection: FileNode?
+    private let identity: [ObjectIdentifier?]
+
+    init(cells: [TreemapCell], token: Int, hovered: FileNode?, selection: FileNode?) {
+        self.cells = cells
+        self.token = token
+        self.hovered = hovered
+        self.selection = selection
+        identity = [hovered.map(ObjectIdentifier.init), selection.map(ObjectIdentifier.init)]
+    }
+
+    // Mouse moves re-evaluate the parent constantly; only redraw when the outlined cells actually change.
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.token == b.token && a.identity == b.identity }
 
     var body: some View {
         Canvas { ctx, _ in
@@ -217,6 +375,7 @@ private struct TreemapOverlayLayer: View {
 
 struct TreemapView: View {
     let model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
     @State private var cells: [TreemapCell] = []
     @State private var token = 0
     @State private var pointer: CGPoint?
@@ -227,16 +386,20 @@ struct TreemapView: View {
         var size: CGSize
         var zoom: ObjectIdentifier?
         var revision: Int
+        var detail: Int
     }
 
     var body: some View {
         GeometryReader { geo in
             let key = LayoutKey(size: geo.size, zoom: model.zoomNode.map(ObjectIdentifier.init),
-                                revision: model.treeRevision)
+                                revision: model.treeRevision, detail: model.detailLevel)
             ZStack(alignment: .topLeading) {
-                TreemapBaseLayer(cells: cells, token: token, size: geo.size, filter: model.filterText)
+                FrostedBackdrop()
+                TreemapBaseLayer(cells: cells, token: token, size: geo.size, filter: model.filterText,
+                                 palette: .forScheme(colorScheme))
                     .equatable()
-                TreemapOverlayLayer(cells: cells, hovered: model.hovered, selection: model.selection)
+                TreemapOverlayLayer(cells: cells, token: token, hovered: model.hovered, selection: model.selection)
+                    .equatable()
                     .allowsHitTesting(false)
                 if let pointer, let node = model.hovered {
                     tooltip(for: node)
@@ -297,7 +460,7 @@ struct TreemapView: View {
             return
         }
         cells = TreemapLayout.layout(root: zoom, in: CGRect(origin: .zero, size: size),
-                                     options: treemapOptions())
+                                     options: treemapOptions(detail: model.detailLevel))
         token += 1
         // The cell under a still pointer may have changed (zoom, resize, scan progress, trash).
         model.resolvePointerTarget(cells: cells, at: pointer)
