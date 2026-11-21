@@ -32,6 +32,54 @@ import Testing
     }
 }
 
+/// Counts listings; each takes `delay` and returns one entry titled with its number.
+private final class CountingLoader: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    let delay: TimeInterval
+    init(delay: TimeInterval) { self.delay = delay }
+    var calls: Int { lock.withLock { count } }
+    func load() -> [VolumeEntry] {
+        let n = lock.withLock { count += 1; return count }
+        Thread.sleep(forTimeInterval: delay)
+        return [VolumeEntry(title: "\(n)", scanURL: URL(fileURLWithPath: "/"))]
+    }
+}
+
+@MainActor
+private func waitUntil(timeout: Double = 5, _ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
+@MainActor
+@Suite struct VolumeListTests {
+    @Test func slowListingDoesNotBlockTheMainActor() async {
+        let loader = CountingLoader(delay: 0.5)
+        let start = Date()
+        let list = VolumeList(load: { loader.load() }, observesWorkspace: false)
+        #expect(Date().timeIntervalSince(start) < 0.25)
+        #expect(list.entries.isEmpty)
+        #expect(await waitUntil { list.entries.map(\.title) == ["1"] })
+    }
+
+    @Test func overlappingRefreshesCoalesceAndNewestWins() async throws {
+        let loader = CountingLoader(delay: 0.2)
+        let list = VolumeList(load: { loader.load() }, observesWorkspace: false)
+        list.refresh()
+        list.refresh()
+        list.refresh()
+        #expect(await waitUntil { list.entries.map(\.title) == ["2"] })
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(loader.calls == 2, "the three requests during the first listing ran as one")
+        #expect(list.entries.map(\.title) == ["2"])
+    }
+}
+
 @Suite struct LaunchArgumentsTests {
     private func tempDir() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

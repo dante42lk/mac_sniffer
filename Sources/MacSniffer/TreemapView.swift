@@ -172,7 +172,6 @@ func drawTreemapPanes(_ ctx: GraphicsContext, cells: [TreemapCell], size: CGSize
         g.opacity = palette.grain
         g.fill(Path(bounds), with: .tiledImage(grainTile))
     }
-
 }
 
 /// Soft diagonal glow over a folder pane: lit corner, brighter middle, lit corner (as the Windows version).
@@ -558,7 +557,12 @@ struct TreemapView: View {
                     if let node = model.hovered { model.selection = node }
                 }
             }
-            .onDisappear { rightClicks.stop() }
+            .onDisappear {
+                rightClicks.stop()
+                tooltipTask?.cancel()
+                tooltipTask = nil
+                tooltipVisible = false
+            }
             .quickLookPreview(Bindable(model).quickLookURL)
         }
         .clipped()

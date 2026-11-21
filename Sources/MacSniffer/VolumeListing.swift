@@ -73,15 +73,44 @@ enum LaunchArguments {
 }
 
 /// The mounted volumes shown in the Scan Volume menus; refreshed when a volume is mounted, unmounted or renamed.
+/// Listing reads volume resource values, which can block on a stale network mount, so it runs off the main actor;
+/// the list starts empty and fills in when the first listing returns.
 @MainActor @Observable final class VolumeList {
-    static let shared = VolumeList()
-    private(set) var entries = VolumeListing.mountedEntries()
+    static let shared = VolumeList(load: VolumeListing.mountedEntries)
+    private(set) var entries: [VolumeEntry] = []
+    @ObservationIgnored private let load: @Sendable () -> [VolumeEntry]
+    /// A listing is running; a refresh requested meanwhile sets `refreshAgain` instead of starting another.
+    @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var refreshAgain = false
 
-    private init() {
-        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
-                     NSWorkspace.didRenameVolumeNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { VolumeList.shared.entries = VolumeListing.mountedEntries() }
+    init(load: @escaping @Sendable () -> [VolumeEntry], observesWorkspace: Bool = true) {
+        self.load = load
+        if observesWorkspace {
+            for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
+                         NSWorkspace.didRenameVolumeNotification] {
+                NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+                    [weak self] _ in
+                    MainActor.assumeIsolated { self?.refresh() }
+                }
+            }
+        }
+        refresh()
+    }
+
+    /// Lists the volumes in the background. At most one listing runs at a time; requests that arrive meanwhile
+    /// coalesce into one more listing after it, so results are published in order and the newest one wins.
+    func refresh() {
+        guard !refreshing else { refreshAgain = true; return }
+        refreshing = true
+        let load = self.load
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) { load() }.value
+            guard let self else { return }
+            self.refreshing = false
+            if self.entries != result { self.entries = result }
+            if self.refreshAgain {
+                self.refreshAgain = false
+                self.refresh()
             }
         }
     }
