@@ -41,6 +41,9 @@ internal sealed class MainWindow : Form
     private readonly ToolTip tips = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 175 };
     private readonly List<ScanNode> history = [];
+    private ScanTree? tree;
+    private FolderChanges? changes;
+    private FolderChanges? readingWatcher;
     private ScanNode? current, selection, overview;
     private ScanProgress? progress;
     private CancellationTokenSource? cancellation;
@@ -248,6 +251,8 @@ internal sealed class MainWindow : Form
     {
         if (cancellation is not null)
             return;
+        StopWatching();
+        tree = null;
         var tokenSource = new CancellationTokenSource();
         cancellation = tokenSource;
         scanPath = path;
@@ -269,6 +274,7 @@ internal sealed class MainWindow : Form
             if (IsDisposed)
                 return;
             var root = result.Root;
+            tree = new ScanTree(result);
             current = root;
             if (focusPath is not null)
             {
@@ -285,6 +291,14 @@ internal sealed class MainWindow : Form
             history.Add(current);
             historyIndex = 0;
             scanStatus = result.Stopped ? "Stopped · partial results" : "";
+            if (!root.Skipped && !root.Unreadable)
+            {
+                try { changes = new FolderChanges(root.FullPath); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception)
+                {
+                    ReportWatcherUnavailable();
+                }
+            }
         }
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -320,6 +334,7 @@ internal sealed class MainWindow : Form
 
     private async void Tick()
     {
+        RefreshChanges();
         var snapshot = Interlocked.Exchange(ref progress, null);
         if (snapshot is not null && cancellation is not null)
         {
@@ -349,9 +364,121 @@ internal sealed class MainWindow : Form
         }
     }
 
+    private void StopWatching()
+    {
+        changes?.Dispose();
+        changes = null;
+    }
+
+    private void ReportWatcherUnavailable()
+    {
+        StopWatching();
+        scanStatus = scanStatus.Length == 0
+            ? "Live updates unavailable · Rescan to refresh"
+            : scanStatus + " · Live updates unavailable";
+        activity.Text = scanStatus;
+    }
+
+    private async void RefreshChanges()
+    {
+        if (tree is not { } liveTree || changes is not { } watcher)
+            return;
+        if (watcher.Failed)
+        {
+            ReportWatcherUnavailable();
+            return;
+        }
+        if (readingWatcher == watcher)
+            return;
+        var requests = new List<(string Path, ScanNode Parent, ScanNode? Previous)>();
+        var rootPath = liveTree.Root.FullPath;
+        foreach (string path in watcher.TakePaths(32))
+        {
+            if (Path.GetDirectoryName(path) is { } parentPath &&
+                liveTree.Find(parentPath) is { IsDirectory: true, Skipped: false } parent)
+                requests.Add((path, parent, liveTree.Find(path)));
+        }
+        if (requests.Count == 0)
+            return;
+
+        readingWatcher = watcher;
+        try
+        {
+            var updates = await Task.Run(() =>
+            {
+                var results = new List<(string Path, ScanNode Parent, ScanNode? Previous, ScanResult? Item)>();
+                foreach (var request in requests)
+                {
+                    try
+                    {
+                        var item = DiskScanner.ReadItem(request.Path, rootPath, watcher.Token);
+                        results.Add((request.Path, request.Parent, request.Previous, item));
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+                    {
+                        // A path can temporarily be inaccessible while Explorer is moving it.
+                    }
+                }
+                return results;
+            }, watcher.Token);
+            if (IsDisposed || changes != watcher || tree != liveTree)
+                return;
+
+            bool modified = false;
+            foreach (var update in updates)
+            {
+                if (watcher.HasPending(update.Path) || !liveTree.Contains(update.Parent) ||
+                    liveTree.Find(update.Path) != update.Previous)
+                    continue;
+                if (update.Previous is { } previous)
+                    modified |= liveTree.Remove(previous);
+                if (update.Item is { } item)
+                    modified |= liveTree.Add(update.Parent, item);
+            }
+            if (modified)
+                RefreshTree();
+        }
+        catch (OperationCanceledException) when (watcher.Token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (readingWatcher == watcher)
+                readingWatcher = null;
+        }
+    }
+
+    private void RefreshTree()
+    {
+        var liveTree = tree!;
+        var priorFolder = current;
+        while (current is { } node && !liveTree.Contains(node))
+            current = node.Parent;
+        if (selection is { } selected && !liveTree.Contains(selected))
+            selection = null;
+
+        if (historyIndex >= 0 && current is { } survivingFolder)
+            history[historyIndex] = survivingFolder;
+        for (int index = history.Count - 1; index >= 0; index--)
+        {
+            if (liveTree.Contains(history[index]))
+                continue;
+            history.RemoveAt(index);
+            if (index < historyIndex)
+                historyIndex--;
+        }
+        UpdateNavigation(rebuildPath: current != priorFolder);
+        if (current == priorFolder)
+            map.RefreshLayout();
+        else
+            UpdateMap();
+        UpdateSummary(current);
+    }
+
     private void Zoom(ScanNode node)
     {
-        if (cancellation is not null || node == current || !node.IsDirectory || node.Skipped)
+        if (cancellation is not null || node == current || !node.IsDirectory || node.Skipped ||
+            tree?.Contains(node) != true)
             return;
         history.RemoveRange(historyIndex + 1, history.Count - historyIndex - 1);
         history.Add(node);
@@ -372,7 +499,7 @@ internal sealed class MainWindow : Form
 
     private void UpdateMap() => map.Display(current ?? overview, (int)depth.Value, filter.Text.Trim(), cancellation is not null);
 
-    private void UpdateNavigation()
+    private void UpdateNavigation(bool rebuildPath = true)
     {
         bool idle = cancellation is null;
         open.Enabled = drive.Enabled = idle;
@@ -381,6 +508,8 @@ internal sealed class MainWindow : Form
         back.Enabled = idle && historyIndex > 0;
         forward.Enabled = idle && historyIndex + 1 < history.Count;
         up.Enabled = idle && current?.Parent is not null;
+        if (!rebuildPath)
+            return;
         breadcrumbs.SuspendLayout();
         while (breadcrumbs.Controls.Count > 0)
             breadcrumbs.Controls[0].Dispose();
@@ -486,6 +615,8 @@ internal sealed class MainWindow : Form
 
     private void Recycle(ScanNode node) => WithError(() =>
     {
+        if (tree is not { } liveTree || !liveTree.Contains(node) || cancellation is not null)
+            return;
         string path = node.FullPath;
         var identity = ShellActions.RecycleIdentity(path, node.IsDirectory);
         if (MessageBox.Show(this, $"Move this {(node.IsDirectory ? "folder and its contents" : "file")} to the Recycle Bin?" +
@@ -493,10 +624,12 @@ internal sealed class MainWindow : Form
             "Move to Recycle Bin", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
             != DialogResult.Yes)
             return;
-        if (ShellActions.RecycleIdentity(path, node.IsDirectory) != identity)
+        if (tree != liveTree || !liveTree.Contains(node) || ShellActions.RecycleIdentity(path, node.IsDirectory) != identity)
             throw new IOException("The item changed while the confirmation was open.");
         ShellActions.Recycle(path);
-        Rescan();
+        if (liveTree.Remove(node))
+            RefreshTree();
+        nextSpaceCheck = 0;
     });
 
     private void WithError(Action action)
@@ -532,6 +665,7 @@ internal sealed class MainWindow : Form
     {
         if (disposing)
         {
+            StopWatching();
             timer.Dispose();
             tips.Dispose();
             // WinForms still uses the menus after their Closed event has returned.

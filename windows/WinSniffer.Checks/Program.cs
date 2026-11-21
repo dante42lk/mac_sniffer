@@ -69,6 +69,7 @@ internal static class Program
                 cells.Where(cell => cell.Depth == 0).Skip(index + 1).Select(right => (left, right)))
                 .All(pair => !pair.left.Bounds.IntersectsWith(pair.right.Bounds)), "Sibling tiles do not overlap");
             CheckLiveTreemap(fixture, bounds);
+            CheckIncrementalChanges(fixture);
 
             if (args.Contains("--recycle"))
             {
@@ -86,6 +87,68 @@ internal static class Program
                 Directory.Delete(junction);
             Directory.Delete(fixture, recursive: true);
         }
+    }
+
+    private static void CheckIncrementalChanges(string fixture)
+    {
+        string watched = Directory.CreateDirectory(Path.Combine(fixture, "live")).FullName;
+        string folder = Directory.CreateDirectory(Path.Combine(watched, "a-folder")).FullName;
+        string parked = Path.Combine(fixture, "parked-folder");
+        string linked = Path.Combine(folder, "linked.dat");
+        string separate = Path.Combine(folder, "separate.dat");
+        string surviving = Path.Combine(watched, "z-link.dat");
+        File.WriteAllBytes(linked, new byte[64 * 1024]);
+        File.WriteAllBytes(separate, new byte[32 * 1024]);
+        Require(CreateHardLink(surviving, linked, 0), "Create incremental update hard link");
+
+        var tree = new ScanTree(DiskScanner.Scan(watched, CancellationToken.None));
+        var original = tree.Find(folder)!;
+        var originalLink = tree.Find(linked)!;
+        var survivingLink = tree.Find(surviving)!;
+        long total = tree.Root.Bytes;
+        long linkedBytes = originalLink.Link!.AllocatedBytes;
+        long separateBytes = tree.Find(separate)!.Bytes;
+
+        using var changes = new FolderChanges(watched);
+        Directory.Move(folder, parked);
+        WaitForPath(changes, folder);
+        Require(DiskScanner.ReadItem(folder, watched, changes.Token) is null, "Missing path produces a removal");
+        Require(tree.Remove(original) && !tree.Contains(originalLink) && tree.Find(folder) is null,
+            "Remove folder and mark its descendants stale");
+        Require(tree.Root.Bytes == total - separateBytes && tree.Root.Files == 1 && survivingLink.Bytes == linkedBytes,
+            "Update ancestor totals and preserve allocation for surviving hard link");
+
+        Directory.Move(parked, folder);
+        WaitForPath(changes, folder);
+        var restored = DiskScanner.ReadItem(folder, watched, changes.Token)!;
+        Require(tree.Add(tree.Root, restored) && tree.Contains(tree.Find(separate)!) &&
+            tree.Root.Bytes == total && tree.Root.Files == 3 && tree.Find(linked)!.Bytes == 0,
+            "Restore nested files without double-counting an existing hard link");
+        Require(!tree.Add(tree.Root, restored), "Duplicate restore does not alter totals");
+
+        string parkedFile = Path.Combine(fixture, "parked-file");
+        File.Move(separate, parkedFile);
+        WaitForPath(changes, separate);
+        Require(tree.Remove(tree.Find(separate)!) && tree.Root.Files == 2, "Remove a single file incrementally");
+        File.Move(parkedFile, separate);
+        WaitForPath(changes, separate);
+        var item = DiskScanner.ReadItem(separate, watched, changes.Token)!;
+        Require(tree.Add(tree.Find(folder)!, item) && tree.Root.Bytes == total && tree.Root.Files == 3,
+            "Restore a single file and update every ancestor");
+        Require(tree.Remove(survivingLink) && tree.Root.Bytes == total && tree.Find(linked)!.Bytes == linkedBytes,
+            "Transfer the allocation when the charged link is removed");
+    }
+
+    private static void WaitForPath(FolderChanges changes, string path)
+    {
+        var timeout = Stopwatch.StartNew();
+        while (timeout.Elapsed < TimeSpan.FromSeconds(8) && !changes.Failed)
+        {
+            if (changes.TakePaths(32).Contains(path, StringComparer.Ordinal))
+                return;
+            Thread.Sleep(25);
+        }
+        throw new InvalidOperationException($"No filesystem notification for {path}.");
     }
 
     private static void CheckLiveTreemap(string path, Rectangle bounds)

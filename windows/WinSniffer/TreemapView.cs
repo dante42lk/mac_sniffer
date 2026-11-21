@@ -168,6 +168,12 @@ internal sealed class TreemapView : Control
         RefreshHover();
     }
 
+    public void RefreshLayout()
+    {
+        Rebuild();
+        Invalidate();
+    }
+
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);

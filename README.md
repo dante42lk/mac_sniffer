@@ -8,7 +8,7 @@ Download the portable ZIP for your Windows 11 PC from the [WinSniffer release](h
 
 - Pick **Open folder** or **Scan drive**. The overview and counters update during the scan. **Stop** keeps the results collected so far.
 - Double-click a folder to zoom. Use **Back**, **Forward**, **Up**, or the breadcrumb buttons to navigate. The name field highlights matching tiles, and **Depth** controls how many folder levels show at once.
-- Right-click a tile to show it in Explorer, copy its path, view its details or a text preview, or move it to the Recycle Bin. Recycling requires confirmation and refreshes the scan. It is available for items on local fixed drives supported by the Windows Recycle Bin.
+- Right-click a tile to show it in Explorer, copy its path, view its details or a text preview, or move it to the Recycle Bin. Recycling requires confirmation and removes the tile in place. Restoring from the Recycle Bin brings the tile back automatically under watched folders. The Recycle Bin action is available on supported local fixed drives.
 - Sizes use allocated file bytes. Hard-linked content contributes its size once per scan. Links, junctions, mount points, and other reparse points are skipped. Unreadable entries are counted and marked on the map when they fit. Very small tiles can be omitted at the current zoom level.
 
 Build and run the smoke checks from PowerShell with the .NET 10 SDK.

@@ -6,16 +6,19 @@ using Microsoft.Win32.SafeHandles;
 namespace WinSniffer;
 
 internal readonly record struct FileTimes(DateTime Created, DateTime Modified, DateTime Accessed);
+internal sealed record HardLink(NativeFiles.FileIdentity Identity, long AllocatedBytes);
 
 internal sealed class ScanNode(string name, ScanNode? parent, bool isDirectory, string? rootPath = null)
 {
     public string Name { get; } = name;
-    public ScanNode? Parent { get; } = parent;
+    public ScanNode? Parent { get; set; } = parent;
     public string FullPath => rootPath ?? Path.Combine(Parent!.FullPath, Name);
     public bool IsDirectory { get; } = isDirectory;
     public bool Skipped { get; set; }
     public bool Unreadable { get; set; }
     public bool IsUpdating { get; init; }
+    public bool Detached { get; set; }
+    public HardLink? Link { get; set; }
     public FileTimes Times { get; init; }
     public long Bytes { get; set; }
     public long Files { get; set; }
@@ -37,7 +40,7 @@ internal sealed class ScanNode(string name, ScanNode? parent, bool isDirectory, 
 }
 
 internal record ScanProgress(ScanNode Overview, string CurrentPath);
-internal record ScanResult(ScanNode Root, bool Stopped);
+internal record ScanResult(ScanNode Root, bool Stopped, Dictionary<NativeFiles.FileIdentity, List<ScanNode>> Links);
 
 internal static class DiskScanner
 {
@@ -55,16 +58,19 @@ internal static class DiskScanner
         BufferSize = 64 * 1024
     };
 
-    public static ScanResult Scan(string path, CancellationToken cancellation, Action<ScanProgress>? report = null)
+    public static ScanResult Scan(string path, CancellationToken cancellation, Action<ScanProgress>? report = null,
+        FileTimes rootTimes = default)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        var root = new ScanNode(Path.GetFileName(path) is { Length: > 0 } name ? name : path, null, true, path);
+        var root = new ScanNode(Path.GetFileName(path) is { Length: > 0 } name ? name : path, null, true, path)
+            { Times = rootTimes };
+        Dictionary<NativeFiles.FileIdentity, List<ScanNode>> links = [];
         if (cancellation.IsCancellationRequested)
-            return new ScanResult(root, Stopped: true);
+            return new ScanResult(root, Stopped: true, links);
 
-        var seen = new HashSet<NativeFiles.FileIdentity>();
         var frames = new Stack<DirectoryFrame>();
         var clock = Stopwatch.StartNew();
+        bool fullVolume = path == Path.GetPathRoot(path);
         Open(root, path);
 
         try
@@ -89,6 +95,9 @@ internal static class DiskScanner
                     continue;
                 }
 
+                if (fullVolume && current.Node == root && IsRecycleBinName(entry.Name))
+                    continue;
+
                 var node = new ScanNode(entry.Name, current.Node, entry.Attributes.HasFlag(FileAttributes.Directory))
                     { Times = entry.Times };
                 current.Node.Children.Add(node);
@@ -99,17 +108,7 @@ internal static class DiskScanner
                     Open(node, entryPath);
                 else
                 {
-                    long bytes = 0;
-                    if (!NativeFiles.TryReadSize(entryPath, entry.Attributes, out bytes, out var identity))
-                        MarkUnreadable(node);
-                    else if (identity is { } key && !seen.Add(key))
-                        bytes = 0;
-
-                    for (ScanNode? item = node; item is not null; item = item.Parent)
-                    {
-                        item.Bytes += bytes;
-                        item.Files++;
-                    }
+                    ReadFile(node, entryPath, entry.Attributes, links);
                 }
 
                 if (report is not null && clock.ElapsedMilliseconds >= 250)
@@ -128,7 +127,7 @@ internal static class DiskScanner
             }
         }
 
-        return new ScanResult(root, cancellation.IsCancellationRequested);
+        return new ScanResult(root, cancellation.IsCancellationRequested, links);
 
         void Open(ScanNode node, string directory)
         {
@@ -153,7 +152,63 @@ internal static class DiskScanner
         }
     }
 
-    private static void Sort(ScanNode node) =>
+    internal static bool IsRecycleBinName(string name) => name.Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase);
+
+    internal static ScanResult? ReadItem(string path, string scanRoot, CancellationToken cancellation)
+    {
+        try
+        {
+            cancellation.ThrowIfCancellationRequested();
+            for (string? parent = Path.GetDirectoryName(path); parent is not null; parent = Path.GetDirectoryName(parent))
+            {
+                if (File.GetAttributes(parent).HasFlag(FileAttributes.ReparsePoint))
+                    return null;
+                if (parent.Equals(scanRoot, StringComparison.OrdinalIgnoreCase))
+                    break;
+            }
+            var attributes = File.GetAttributes(path);
+            var times = new FileTimes(File.GetCreationTimeUtc(path), File.GetLastWriteTimeUtc(path),
+                File.GetLastAccessTimeUtc(path));
+            bool directory = attributes.HasFlag(FileAttributes.Directory);
+            bool skipped = attributes.HasFlag(FileAttributes.ReparsePoint);
+            if (directory && !skipped)
+                return Scan(path, cancellation, rootTimes: times);
+
+            Dictionary<NativeFiles.FileIdentity, List<ScanNode>> links = [];
+            var node = new ScanNode(Path.GetFileName(path), null, directory, path) { Times = times, Skipped = skipped };
+            if (!skipped)
+                ReadFile(node, path, attributes, links);
+            return new ScanResult(node, Stopped: false, links);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static void ReadFile(ScanNode node, string path, FileAttributes attributes,
+        Dictionary<NativeFiles.FileIdentity, List<ScanNode>> links)
+    {
+        if (!NativeFiles.TryReadSize(path, attributes, out long bytes, out var identity))
+            MarkUnreadable(node);
+        else if (identity is { } key)
+        {
+            node.Link = new HardLink(key, bytes);
+            if (links.TryGetValue(key, out var group))
+                bytes = 0;
+            else
+                links.Add(key, group = []);
+            group.Add(node);
+        }
+
+        for (ScanNode? item = node; item is not null; item = item.Parent)
+        {
+            item.Bytes += bytes;
+            item.Files++;
+        }
+    }
+
+    internal static void Sort(ScanNode node) =>
         node.Children.Sort((left, right) => right.Bytes.CompareTo(left.Bytes));
 
     private static void MarkUnreadable(ScanNode node)
