@@ -534,6 +534,96 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
         #expect(!FileManager.default.fileExists(atPath: url.path))
         if let trashed { try? FileManager.default.removeItem(at: trashed) }
     }
+
+    // MARK: - Rescan restore and trash revalidation
+
+    @Test func rescanRestoresZoomedFolder() async throws {
+        let dir = try makeTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = AppModel()
+        model.watchesFileSystem = false
+        model.startScan(dir)
+        #expect(await waitFor(model, [.finished]))
+        let sub = try #require(model.root?.children.first { $0.name == "sub" })
+        model.zoom(to: sub)
+
+        model.rescan()
+        #expect(await waitFor(model, [.finished]))
+
+        let newSub = try #require(model.root?.children.first { $0.name == "sub" })
+        #expect(model.zoomNode === newSub)
+        #expect(!model.canGoBack && !model.canGoForward, "history starts fresh")
+    }
+
+    @Test func rescanRestoreFallsBackToDeepestExistingFolder() async throws {
+        let dir = try makeTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("sub/deep"), withIntermediateDirectories: true)
+        let model = AppModel()
+        model.watchesFileSystem = false
+        model.startScan(dir)
+        #expect(await waitFor(model, [.finished]))
+        let deep = try #require(model.root?.children.first { $0.name == "sub" }?.children.first { $0.name == "deep" })
+        model.zoom(to: deep)
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("sub/deep"))
+
+        model.rescan()
+        #expect(await waitFor(model, [.finished]))
+
+        #expect(model.zoomNode?.name == "sub")
+    }
+
+    @Test func navigatingAfterRescanCancelsRestore() async throws {
+        let dir = try makeTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = AppModel()
+        model.watchesFileSystem = false
+        model.startScan(dir)
+        #expect(await waitFor(model, [.finished]))
+        let sub = try #require(model.root?.children.first { $0.name == "sub" })
+        model.zoom(to: sub)
+
+        model.rescan()
+        let root = try #require(model.root)
+        model.zoom(to: root) // no-op zoom still counts as the user navigating
+        #expect(await waitFor(model, [.finished]))
+
+        #expect(model.zoomNode === model.root)
+    }
+
+    @Test func trashRefusesReplacedFile() async throws {
+        let recorder = RecordingTrasher()
+        let (model, dir) = try await scanned(recorder)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let root = try #require(model.root)
+        let node = try #require(root.children.first { $0.name == "a.bin" })
+        let url = dir.appendingPathComponent("a.bin")
+        try FileManager.default.removeItem(at: url)
+        try Data(count: 10_000).write(to: url) // new inode
+        let revision = model.treeRevision
+
+        model.trash(node)
+
+        #expect(recorder.urls.isEmpty)
+        #expect(model.lastError == "\u{201C}a.bin\u{201D} changed since the scan; rescan first.")
+        #expect(model.treeRevision == revision)
+        #expect(root.children.contains { $0 === node })
+    }
+
+    @Test func trashRefusesFolderReplacedBySymlink() async throws {
+        let recorder = RecordingTrasher()
+        let (model, dir) = try await scanned(recorder)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sub = try #require(model.root?.children.first { $0.name == "sub" })
+        let url = dir.appendingPathComponent("sub")
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: dir.appendingPathComponent("a.bin"))
+
+        model.trash(sub)
+
+        #expect(recorder.urls.isEmpty)
+        #expect(model.lastError?.contains("changed since the scan") == true)
+    }
 }
 
 private final class RecordingTrasher: Trasher, @unchecked Sendable {

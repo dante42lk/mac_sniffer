@@ -66,6 +66,8 @@ enum FullDiskAccessBannerKind: Equatable {
     @ObservationIgnored var trasher: any Trasher = SystemTrasher()
 
     @ObservationIgnored private var history = NavigationHistory<FileNode>()
+    /// Path below the root of the folder that was zoomed when a rescan began; nil once the user navigates.
+    @ObservationIgnored private var pendingZoomRestore: [String]?
     @ObservationIgnored private var scanner: DiskScanner?
     @ObservationIgnored private var builder: ScanTreeBuilder?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
@@ -196,10 +198,13 @@ enum FullDiskAccessBannerKind: Equatable {
                     self.progress = builder.progress
                     self.activeBranch = activeBranchIdentities(root: builder.root, path: builder.progress.currentPath)
                     if self.unreadableCount != builder.unreadableCount { self.unreadableCount = builder.unreadableCount }
+                    self.restoreZoomIfPending()
                     self.treeRevision += 1
                 }
             }
             guard let self, self.generation == token, !Task.isCancelled else { return }
+            self.restoreZoomIfPending()
+            self.pendingZoomRestore = nil
             self.progress = builder.progress
             self.activeBranch = []
             self.unreadableCount = builder.unreadableCount
@@ -231,16 +236,32 @@ enum FullDiskAccessBannerKind: Equatable {
 
     func rescan() {
         guard let rootURL else { return }
+        // A restore still pending (rescan during a rescan) keeps its full target.
+        let path = pendingZoomRestore ?? breadcrumb.dropFirst().map(\.name)
         startScan(rootURL)
+        pendingZoomRestore = path.isEmpty ? nil : path
+    }
+
+    /// Zooms to the deepest existing folder along the path recorded by `rescan()`, without touching history.
+    private func restoreZoomIfPending() {
+        guard let path = pendingZoomRestore, let root else { return }
+        var target = root
+        for name in path {
+            guard let next = target.children.first(where: { $0.name == name && $0.isDirectory }) else { break }
+            target = next
+        }
+        if target !== zoomNode { setZoomNode(target) }
     }
 
     func zoom(to node: FileNode) {
+        pendingZoomRestore = nil
         guard node.isDirectory, node !== zoomNode else { return }
         history.visit(node)
         setZoomNode(node)
     }
 
     func goBack() {
+        pendingZoomRestore = nil
         while let node = history.goBack() {
             // A live removal can leave the current zoom folder off its history entry; skip that repeat too.
             if isLive(node), node !== zoomNode { setZoomNode(node); return }
@@ -248,6 +269,7 @@ enum FullDiskAccessBannerKind: Equatable {
     }
 
     func goForward() {
+        pendingZoomRestore = nil
         while let node = history.goForward() {
             // A live removal can leave the current zoom folder off its history entry; skip that repeat too.
             if isLive(node), node !== zoomNode { setZoomNode(node); return }
@@ -271,6 +293,11 @@ enum FullDiskAccessBannerKind: Equatable {
     /// removed as a ghost and `lastError` says so. On any other failure sets `lastError` and changes nothing else.
     func trash(_ node: FileNode) {
         guard let root, node !== root, isLive(node), node.path.hasPrefix("/"), scanState != .scanning else { return }
+        var st = stat()
+        if lstat(node.path, &st) == 0, Self.changedSinceScan(node, st) {
+            lastError = "\u{201C}\(node.name)\u{201D} changed since the scan; rescan first."
+            return
+        }
         do {
             try trasher.trash(node.url)
         } catch {
@@ -443,6 +470,16 @@ enum FullDiskAccessBannerKind: Equatable {
         treeRevision += 1
     }
 
+    /// The path now names a different file than the node: other device or inode (where the node knows them) or
+    /// another type (a folder replaced by a symlink, a file by a folder).
+    private static func changedSinceScan(_ node: FileNode, _ st: stat) -> Bool {
+        let isDirectory = (st.st_mode & S_IFMT) == S_IFDIR
+        if isDirectory != node.isDirectory { return true }
+        if node.device != 0, node.device != st.st_dev { return true }
+        if node.fileID != 0, node.fileID != UInt64(st.st_ino) { return true }
+        return false
+    }
+
     private static func hasChild(_ node: FileNode, named name: String) -> Bool {
         node.children.contains { $0.name == name }
     }
@@ -454,6 +491,7 @@ enum FullDiskAccessBannerKind: Equatable {
     }
 
     func goUp() {
+        pendingZoomRestore = nil
         if let parent = zoomNode?.parent { zoom(to: parent) }
     }
 

@@ -543,6 +543,15 @@ struct TreemapView: View {
                 FileActions.quickLook(node, model: model)
                 return .handled
             }
+            .onKeyPress(.rightArrow) { step(forward: true) }
+            .onKeyPress(.downArrow) { step(forward: true) }
+            .onKeyPress(.leftArrow) { step(forward: false) }
+            .onKeyPress(.upArrow) { step(forward: false) }
+            .onKeyPress(.return) {
+                guard let node = model.selection, node.isDirectory, !node.isUnreadable else { return .ignored }
+                model.zoom(to: node)
+                return .handled
+            }
             .contextMenu { NodeContextMenu(model: model) }
             .onAppear {
                 rightClicks.start { [model] in
@@ -553,6 +562,13 @@ struct TreemapView: View {
             .quickLookPreview(Bindable(model).quickLookURL)
         }
         .clipped()
+    }
+
+    /// Arrow keys: moves the selection through the cells in paint order.
+    private func step(forward: Bool) -> KeyPress.Result {
+        guard let node = TreemapLayout.step(in: cells, from: model.selection, forward: forward) else { return .ignored }
+        model.selection = node
+        return .handled
     }
 
     private func relayout(_ size: CGSize) {

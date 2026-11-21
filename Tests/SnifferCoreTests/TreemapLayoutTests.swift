@@ -340,3 +340,35 @@ private func sampleTree() -> FileNode {
         #expect(realAfter == realBefore)
     }
 }
+
+@Suite struct TreemapStepTests {
+    private func cells() -> (cells: [TreemapCell], nodes: [FileNode]) {
+        let root = T.dir("r", [.file("a", 1), .file("b", 1)]).build()
+        let cells = TreemapLayout.layout(root: root, in: CGRect(x: 0, y: 0, width: 100, height: 100))
+        return (cells, cells.map(\.node))
+    }
+
+    @Test func noSelectionPicksFirstForwardAndLastBackward() {
+        let (cells, nodes) = cells()
+        #expect(TreemapLayout.step(in: cells, from: nil, forward: true) === nodes[0])
+        #expect(TreemapLayout.step(in: cells, from: nil, forward: false) === nodes[2])
+    }
+
+    @Test func stepsAndWrapsAround() {
+        let (cells, nodes) = cells()
+        #expect(TreemapLayout.step(in: cells, from: nodes[0], forward: true) === nodes[1])
+        #expect(TreemapLayout.step(in: cells, from: nodes[2], forward: true) === nodes[0])
+        #expect(TreemapLayout.step(in: cells, from: nodes[1], forward: false) === nodes[0])
+        #expect(TreemapLayout.step(in: cells, from: nodes[0], forward: false) === nodes[2])
+    }
+
+    @Test func selectionOutsideCellsBehavesLikeNone() {
+        let (cells, nodes) = cells()
+        let stranger = FileNode(name: "x", isDirectory: false, size: 1)
+        #expect(TreemapLayout.step(in: cells, from: stranger, forward: true) === nodes[0])
+    }
+
+    @Test func emptyCellsGiveNil() {
+        #expect(TreemapLayout.step(in: [], from: nil, forward: true) == nil)
+    }
+}

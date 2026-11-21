@@ -29,6 +29,12 @@ struct MacSnifferApp: App {
             ContentView(model: model)
         }
         .commands {
+            CommandGroup(after: .newItem) {
+                Button("Choose Folder\u{2026}") { chooseFolder(model) }
+                    .keyboardShortcut("o", modifiers: .command)
+                Button("Rescan") { model.rescan() }
+                    .keyboardShortcut("r", modifiers: .command).disabled(model.root == nil)
+            }
             CommandGroup(after: .toolbar) {
                 Button("Back") { model.goBack() }
                     .keyboardShortcut("[", modifiers: .command).disabled(!model.canGoBack)

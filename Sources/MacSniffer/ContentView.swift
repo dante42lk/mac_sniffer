@@ -62,6 +62,7 @@ struct ContentView: View {
                     .disabled(model.root == nil)
                 if model.scanState == .scanning {
                     Button { model.stopScan() } label: { Label("Stop", systemImage: "stop.circle") }
+                        .keyboardShortcut(.cancelAction)
                 }
             }
             ToolbarItemGroup {
@@ -83,7 +84,7 @@ struct ContentView: View {
 }
 
 @MainActor
-private func chooseFolder(_ model: AppModel) {
+func chooseFolder(_ model: AppModel) {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false

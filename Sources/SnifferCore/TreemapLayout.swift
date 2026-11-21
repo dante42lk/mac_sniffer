@@ -187,3 +187,17 @@ public enum TreemapLayout {
         emit(node, CGRect(x: x, y: y, width: w, height: h))
     }
 }
+
+extension TreemapLayout {
+    /// The node one step from `current` through `cells` in paint order, wrapping around at either end. With no
+    /// current node (or one not among the cells) the first step lands on the first cell going forward and on the
+    /// last going back. Nil only when there are no cells.
+    public static func step(in cells: [TreemapCell], from current: FileNode?, forward: Bool) -> FileNode? {
+        guard !cells.isEmpty else { return nil }
+        guard let current, let index = cells.lastIndex(where: { $0.node === current }) else {
+            return forward ? cells.first?.node : cells.last?.node
+        }
+        let next = (index + (forward ? 1 : cells.count - 1)) % cells.count
+        return cells[next].node
+    }
+}
