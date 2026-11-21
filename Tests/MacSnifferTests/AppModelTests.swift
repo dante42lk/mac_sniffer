@@ -591,6 +591,40 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
         #expect(model.zoomNode === model.root)
     }
 
+    @Test func startingAnotherScanDropsPendingRestore() async throws {
+        let dir = try makeTree()
+        let other = try makeTree()
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: other) }
+        let model = AppModel()
+        model.watchesFileSystem = false
+        model.startScan(dir)
+        #expect(await waitFor(model, [.finished]))
+        model.zoom(to: try #require(model.root?.children.first { $0.name == "sub" }))
+
+        model.rescan()
+        model.startScan(other)
+        #expect(model.pendingZoomRestore == nil)
+        #expect(await waitFor(model, [.finished]))
+
+        #expect(model.zoomNode === model.root)
+    }
+
+    @Test func stoppingRescanDropsPendingRestore() async throws {
+        let dir = try makeTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = AppModel()
+        model.watchesFileSystem = false
+        model.startScan(dir)
+        #expect(await waitFor(model, [.finished]))
+        model.zoom(to: try #require(model.root?.children.first { $0.name == "sub" }))
+
+        model.rescan()
+        #expect(model.pendingZoomRestore != nil)
+        model.stopScan()
+
+        #expect(model.pendingZoomRestore == nil)
+    }
+
     @Test func trashRefusesReplacedFile() async throws {
         let recorder = RecordingTrasher()
         let (model, dir) = try await scanned(recorder)

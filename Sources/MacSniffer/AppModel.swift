@@ -67,7 +67,7 @@ enum FullDiskAccessBannerKind: Equatable {
 
     @ObservationIgnored private var history = NavigationHistory<FileNode>()
     /// Path below the root of the folder that was zoomed when a rescan began; nil once the user navigates.
-    @ObservationIgnored private var pendingZoomRestore: [String]?
+    @ObservationIgnored private(set) var pendingZoomRestore: [String]?
     @ObservationIgnored private var scanner: DiskScanner?
     @ObservationIgnored private var builder: ScanTreeBuilder?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
@@ -153,6 +153,7 @@ enum FullDiskAccessBannerKind: Equatable {
     func startScan(_ url: URL) {
         cancelRunningScan()
         stopWatching()
+        pendingZoomRestore = nil
         generation += 1
         let token = generation
 
@@ -221,6 +222,7 @@ enum FullDiskAccessBannerKind: Equatable {
     func stopScan() {
         guard scanState == .scanning else { return }
         let builder = self.builder
+        pendingZoomRestore = nil
         cancelRunningScan()
         stopWatching()
         if let builder {
@@ -294,7 +296,9 @@ enum FullDiskAccessBannerKind: Equatable {
     func trash(_ node: FileNode) {
         guard let root, node !== root, isLive(node), node.path.hasPrefix("/"), scanState != .scanning else { return }
         var st = stat()
-        if lstat(node.path, &st) == 0, Self.changedSinceScan(node, st) {
+        let statted = lstat(node.path, &st) == 0
+        // Only a path that is gone is left to the trasher (ghost handling); any other stat failure is unverifiable.
+        if statted ? Self.changedSinceScan(node, st) : errno != ENOENT {
             lastError = "\u{201C}\(node.name)\u{201D} changed since the scan; rescan first."
             return
         }
