@@ -104,6 +104,8 @@ internal sealed class TreemapView : Control
     private static readonly ColorBlend Frame = Gradient(0x57473E, 0x443933, 0x2D2B33);
     private static readonly ColorBlend Unavailable = Gradient(0x655B74, 0x50465F, 0x373144);
     private static readonly ColorBlend Dimmed = Gradient(0x3E4651, 0x313945, 0x272C36);
+    private static readonly ColorBlend HoverGlow = GlowGradient(0xFFF0D4, 26, 67, 31);
+    private static readonly ColorBlend UpdateGlow = GlowGradient(0xFFC475, 16, 48, 22);
     private static readonly Color PaleInk = Rgb(0xFFF9F0);
     private static readonly Color SandInk = Rgb(0x2B211B);
     private readonly ToolTip tooltip = new() { InitialDelay = 350, AutoPopDelay = 19000 };
@@ -194,21 +196,29 @@ internal sealed class TreemapView : Control
                 DrawTile(e.Graphics, cell);
         }
 
+        // Paint the glow over the whole folder, including nested content, then paint crisp labels.
+        foreach (var cell in cells)
+        {
+            if (cell.Node.IsDirectory && (cell.Node == hovered || cell.Node.IsUpdating) &&
+                e.ClipRectangle.IntersectsWith(cell.Bounds))
+                DrawFolderGlow(e.Graphics, cell.Bounds, cell.Node == hovered ? HoverGlow : UpdateGlow);
+        }
+
+        foreach (var cell in cells)
+        {
+            if (e.ClipRectangle.IntersectsWith(cell.Bounds))
+                DrawLabel(e.Graphics, cell, LabelColor(cell));
+        }
+
         foreach (var cell in cells)
         {
             bool selectedTile = cell.Node == selected;
-            bool hoveredTile = cell.Node == hovered;
-            if (!e.ClipRectangle.IntersectsWith(cell.Bounds) || !(selectedTile || hoveredTile || cell.Node.IsUpdating))
+            bool hoveredFile = cell.Node == hovered && !cell.Node.IsDirectory;
+            if (!e.ClipRectangle.IntersectsWith(cell.Bounds) || !(selectedTile || hoveredFile))
                 continue;
 
-            Color color = selectedTile ? Rgb(0xFFE2A7) : hoveredTile ? Rgb(0xFFF5E4) : Rgb(0xFFC078);
             using var outline = PaneShape(cell.Bounds, 1.5f);
-            if (cell.Node.IsDirectory && (hoveredTile || cell.Node.IsUpdating))
-            {
-                using var halo = new Pen(Color.FromArgb(108, color), 4);
-                e.Graphics.DrawPath(halo, outline);
-            }
-            using var pen = new Pen(color, 2);
+            using var pen = new Pen(selectedTile ? Rgb(0xFFE2A7) : Rgb(0xFFF5E4), 2);
             e.Graphics.DrawPath(pen, outline);
         }
     }
@@ -216,8 +226,7 @@ internal sealed class TreemapView : Control
     private void DrawTile(Graphics graphics, MapCell cell)
     {
         var node = cell.Node;
-        bool dim = !cell.Expanded && filter.Length > 0 &&
-            !node.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
+        bool dim = IsDimmed(cell);
         bool unavailable = node.Unreadable || node.Skipped;
         var colors = dim ? Dimmed : unavailable ? Unavailable : cell.Expanded ? Frame : node.IsDirectory ? Sand : Slate;
         var bounds = cell.Bounds;
@@ -232,16 +241,6 @@ internal sealed class TreemapView : Control
         using var fill = new LinearGradientBrush(bounds, Color.Black, Color.Black, 45, true)
             { InterpolationColors = colors };
         graphics.FillPath(fill, pane);
-        if (node.IsDirectory && (node == hovered || node.IsUpdating))
-        {
-            var strip = cell.Expanded ? new Rectangle(bounds.X, bounds.Y, bounds.Width, cell.HeaderHeight) : bounds;
-            using var glow = new LinearGradientBrush(strip, Color.FromArgb(node == hovered ? 75 : 50, Rgb(0xFFE0AC)),
-                Color.FromArgb(0, Rgb(0xFFE0AC)), LinearGradientMode.Vertical);
-            var state = graphics.Save();
-            graphics.SetClip(strip, CombineMode.Intersect);
-            graphics.FillPath(glow, pane);
-            graphics.Restore(state);
-        }
         if (unavailable)
         {
             using var hatch = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(dim ? 18 : 36, Color.White),
@@ -266,9 +265,21 @@ internal sealed class TreemapView : Control
             graphics.DrawPath(highlight, inset);
         }
 
-        Color foreground = dim ? Rgb(0xB6BDCA) : node.IsDirectory && !cell.Expanded && !unavailable ? SandInk : PaleInk;
-        DrawLabel(graphics, cell, foreground);
     }
+
+    private static void DrawFolderGlow(Graphics graphics, Rectangle bounds, ColorBlend colors)
+    {
+        using var pane = PaneShape(bounds, 1);
+        using var glow = new LinearGradientBrush(bounds, Color.Black, Color.Black, 45, true)
+            { InterpolationColors = colors };
+        graphics.FillPath(glow, pane);
+    }
+
+    private bool IsDimmed(MapCell cell) => !cell.Expanded && filter.Length > 0 &&
+        !cell.Node.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
+
+    private Color LabelColor(MapCell cell) => IsDimmed(cell) ? Rgb(0xB6BDCA)
+        : cell.Node.IsDirectory && !cell.Expanded && !cell.Node.Unreadable && !cell.Node.Skipped ? SandInk : PaleInk;
 
     private static GraphicsPath PaneShape(Rectangle bounds, float inset)
     {
@@ -286,6 +297,12 @@ internal sealed class TreemapView : Control
     {
         Colors = [Rgb(light), Rgb(middle), Rgb(shade)],
         Positions = [0, 0.45f, 1]
+    };
+
+    private static ColorBlend GlowGradient(int rgb, int start, int center, int end) => new()
+    {
+        Colors = [Color.FromArgb(start, Rgb(rgb)), Color.FromArgb(center, Rgb(rgb)), Color.FromArgb(end, Rgb(rgb))],
+        Positions = [0, 0.5f, 1]
     };
 
     private static Color Rgb(int value) => Color.FromArgb(255, Color.FromArgb(value));
@@ -357,14 +374,45 @@ internal sealed class TreemapView : Control
         (node.Skipped ? "\nLink, mount point, or cloud placeholder skipped" : "") +
         (node.Issues > 0 ? $"\n{node.Issues:N0} unreadable" : "");
 
+    internal static string DescribeHover(ScanNode node, DateTime now) =>
+        Describe(node) +
+        $"\n\nCreation: {FormatAge(node.Times.Created, now)}" +
+        $"\nModified: {FormatAge(node.Times.Modified, now)}" +
+        $"\nAccessed: {FormatAge(node.Times.Accessed, now)}";
+
+    private static string FormatAge(DateTime timestamp, DateTime now)
+    {
+        if (timestamp <= DateTime.FromFileTimeUtc(0))
+            return "Unavailable";
+
+        TimeSpan difference = now - timestamp;
+        TimeSpan age = difference.Duration();
+        if (age.TotalSeconds < 1)
+            return "just now";
+        string text = age.Days >= 365 ? Units(age.Days / 365, "year", age.Days % 365, "day")
+            : age.Days > 0 ? Units(age.Days, "day", age.Hours, "hour")
+            : age.Hours > 0 ? Units(age.Hours, "hour", age.Minutes, "minute")
+            : age.Minutes > 0 ? Units(age.Minutes, "minute", age.Seconds, "second")
+            : Unit(age.Seconds, "second");
+        return difference < TimeSpan.Zero ? "in " + text : text + " ago";
+
+        static string Unit(int count, string name) => $"{count} {name}{(count == 1 ? "" : "s")}";
+        static string Units(int count, string name, int remainder, string next) =>
+            Unit(count, name) + (remainder > 0 ? " " + Unit(remainder, next) : "");
+    }
+
     private void RefreshHover()
     {
         var node = pointer is { } point ? Hit(point) : null;
         if (hovered == node && hoverWasScanning == scanning)
             return;
+        // Re-registering the same live tooltip every scan tick would continually restart its delay.
+        bool sameLiveItem = scanning && hoverWasScanning && node is not null && hovered is not null &&
+            string.Equals(node.FullPath, hovered.FullPath, StringComparison.Ordinal);
         hovered = node;
         hoverWasScanning = scanning;
-        tooltip.SetToolTip(this, scanning || node is null ? null : Describe(node));
+        if (!sameLiveItem)
+            tooltip.SetToolTip(this, node is null ? null : DescribeHover(node, DateTime.UtcNow));
         Invalidate();
     }
 

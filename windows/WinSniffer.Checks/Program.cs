@@ -16,6 +16,10 @@ internal static class Program
             string nested = Directory.CreateDirectory(Path.Combine(fixture, "nested")).FullName;
             string file = Path.Combine(nested, "payload");
             File.WriteAllBytes(file, new byte[70_000]);
+            var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            File.SetCreationTimeUtc(file, now.AddDays(-365));
+            File.SetLastWriteTimeUtc(file, now.AddDays(-2));
+            File.SetLastAccessTimeUtc(file, now.AddDays(-1).AddHours(-14));
             string link = Path.Combine(fixture, "hard-link");
             Require(CreateHardLink(link, file, 0), "Create fixture hard link");
             File.WriteAllText(Path.Combine(fixture, "empty"), "");
@@ -34,14 +38,25 @@ internal static class Program
             var result = DiskScanner.Scan(fixture, CancellationToken.None);
             var root = result.Root;
             Require(!result.Stopped && root.Issues == 0, "Complete readable scan");
+            var folder = root.Children.Single(node => node.Name == "nested");
+            var overview = DiskScanner.CreateProgress(root, folder, nested).Overview;
+            var preview = overview.Children.Single(node => node.Name == "nested").Children.Single();
+            var hoverText = TreemapView.DescribeHover(preview, now);
+            Require(hoverText.Contains("Creation: 1 year ago", StringComparison.Ordinal) &&
+                hoverText.Contains("Modified: 2 days ago", StringComparison.Ordinal) &&
+                hoverText.Contains("Accessed: 1 day 14 hours ago", StringComparison.Ordinal),
+                "Display all three filesystem timestamps in the live hover tooltip");
             Require(NativeFiles.TryReadSize(file, File.GetAttributes(file), out long allocated, out _) && allocated >= 70_000,
                 "Read allocated bytes");
             Require(root.Files == 4 && root.Bytes == allocated, "Count hard links once and exclude sparse holes and junctions");
             Require(root.Children.Single(node => node.Name == "junction") is { Skipped: true, Files: 0 },
                 "Junction is marked skipped");
             Require(DiskScanner.Scan(junction, CancellationToken.None).Root.Skipped, "Skip a junction selected as root");
-            Require(DiskScanner.Scan(Path.Combine(fixture, "missing"), CancellationToken.None).Root.Unreadable,
+            var missing = DiskScanner.Scan(Path.Combine(fixture, "missing"), CancellationToken.None).Root;
+            Require(missing.Unreadable,
                 "Mark an unavailable root");
+            Require(TreemapView.DescribeHover(missing, now).Contains("Accessed: Unavailable", StringComparison.Ordinal),
+                "Missing timestamps show as unavailable");
             Require(DiskScanner.Scan(fixture, new CancellationToken(true)).Stopped, "Cancellation returns partial result");
             var cancelled = DiskScanner.Scan(Path.Combine(fixture, "missing"), new CancellationToken(true));
             Require(cancelled.Stopped && cancelled.Root.Issues == 0, "Pre-cancelled scan does not access the root");

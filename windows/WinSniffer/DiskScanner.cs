@@ -5,6 +5,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace WinSniffer;
 
+internal readonly record struct FileTimes(DateTime Created, DateTime Modified, DateTime Accessed);
+
 internal sealed class ScanNode(string name, ScanNode? parent, bool isDirectory, string? rootPath = null)
 {
     public string Name { get; } = name;
@@ -14,6 +16,7 @@ internal sealed class ScanNode(string name, ScanNode? parent, bool isDirectory, 
     public bool Skipped { get; set; }
     public bool Unreadable { get; set; }
     public bool IsUpdating { get; init; }
+    public FileTimes Times { get; init; }
     public long Bytes { get; set; }
     public long Files { get; set; }
     public long Issues { get; set; }
@@ -38,7 +41,7 @@ internal record ScanResult(ScanNode Root, bool Stopped);
 
 internal static class DiskScanner
 {
-    private record Entry(string Name, FileAttributes Attributes);
+    private record Entry(string Name, FileAttributes Attributes, FileTimes Times);
 
     private sealed record DirectoryFrame(ScanNode Node, string Path, IEnumerator<Entry> Entries) : IDisposable
     {
@@ -86,7 +89,8 @@ internal static class DiskScanner
                     continue;
                 }
 
-                var node = new ScanNode(entry.Name, current.Node, entry.Attributes.HasFlag(FileAttributes.Directory));
+                var node = new ScanNode(entry.Name, current.Node, entry.Attributes.HasFlag(FileAttributes.Directory))
+                    { Times = entry.Times };
                 current.Node.Children.Add(node);
                 string entryPath = Path.Combine(current.Path, node.Name);
                 if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -137,7 +141,9 @@ internal static class DiskScanner
                     return;
                 }
                 frames.Push(new DirectoryFrame(node, directory, new FileSystemEnumerable<Entry>(directory,
-                    (ref FileSystemEntry entry) => new Entry(entry.FileName.ToString(), entry.Attributes), Options)
+                    (ref FileSystemEntry entry) => new Entry(entry.FileName.ToString(), entry.Attributes,
+                        new FileTimes(entry.CreationTimeUtc.UtcDateTime, entry.LastWriteTimeUtc.UtcDateTime,
+                            entry.LastAccessTimeUtc.UtcDateTime)), Options)
                     .GetEnumerator()));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -208,6 +214,7 @@ internal static class DiskScanner
             {
                 Bytes = source.Bytes, Files = source.Files, Issues = source.Issues,
                 Unreadable = source.Unreadable, Skipped = source.Skipped,
+                Times = source.Times,
                 IsUpdating = parent is not null && activeBranch.ContainsKey(source)
             };
     }
