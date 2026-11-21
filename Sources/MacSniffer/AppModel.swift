@@ -19,6 +19,9 @@ enum FullDiskAccessBannerKind: Equatable {
     private(set) var progress = ScanProgress()
     /// Bumped whenever the tree or its sizes change; views observe this.
     private(set) var treeRevision = 0
+    /// Folders on the path to the directory most recently listed by a running scan (updated on the throttle
+    /// ticks); empty when no scan is running.
+    private(set) var activeBranch: Set<ObjectIdentifier> = []
     private(set) var volumeFreeBytes: Int64?
     private(set) var volumeTotalBytes: Int64?
     var filterText = ""
@@ -164,6 +167,7 @@ enum FullDiskAccessBannerKind: Equatable {
         history.reset()
         history.visit(builder.root)
         progress = ScanProgress()
+        activeBranch = []
         volumeFreeBytes = nil
         volumeTotalBytes = nil
         unreadableCount = 0
@@ -190,12 +194,14 @@ enum FullDiskAccessBannerKind: Equatable {
                 if ContinuousClock.now - lastBump >= Self.revisionInterval {
                     lastBump = .now
                     self.progress = builder.progress
+                    self.activeBranch = activeBranchIdentities(root: builder.root, path: builder.progress.currentPath)
                     if self.unreadableCount != builder.unreadableCount { self.unreadableCount = builder.unreadableCount }
                     self.treeRevision += 1
                 }
             }
             guard let self, self.generation == token, !Task.isCancelled else { return }
             self.progress = builder.progress
+            self.activeBranch = []
             self.unreadableCount = builder.unreadableCount
             self.treeRevision += 1
             self.scanState = .finished
@@ -217,6 +223,7 @@ enum FullDiskAccessBannerKind: Equatable {
             progress = builder.progress
             unreadableCount = builder.unreadableCount
         }
+        activeBranch = []
         scanState = .cancelled
         scanEnded()
         treeRevision += 1

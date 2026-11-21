@@ -3,13 +3,14 @@ import Foundation
 import SnifferCore
 import SwiftUI
 
-/// `MacSniffer --snapshot <scanPath> <outPNG> [--zoom <rel path>] [--filter <text>] [--size WxH]`
+/// `MacSniffer --snapshot <scanPath> <outPNG> [--zoom <rel path>] [--hover <rel path>] [--filter <text>] [--size WxH]`
 /// Scans, lays out, renders the treemap offscreen at 2x with the live view's drawing code, writes a PNG.
 enum SnapshotCommand {
     struct Options {
         var scanPath: String
         var output: String
         var zoom: String?
+        var hover: String?
         var filter = ""
         var size = CGSize(width: 1400, height: 900)
         var depth = 2
@@ -45,7 +46,7 @@ enum SnapshotCommand {
 
     static func parse(_ args: [String]) throws -> Options {
         var positional: [String] = []
-        var zoom: String?, filter = "", size = CGSize(width: 1400, height: 900)
+        var zoom: String?, hover: String?, filter = "", size = CGSize(width: 1400, height: 900)
         var depth = AppModel.defaultDetailLevel
         var dark = true
         var i = 0
@@ -57,6 +58,7 @@ enum SnapshotCommand {
         while i < args.count {
             switch args[i] {
             case "--zoom": zoom = try value("--zoom")
+            case "--hover": hover = try value("--hover")
             case "--filter": filter = try value("--filter")
             case "--appearance":
                 let name = try value("--appearance")
@@ -80,9 +82,9 @@ enum SnapshotCommand {
             i += 1
         }
         guard positional.count == 2 else {
-            throw Failure(message: "usage: --snapshot <scanPath> <outPNG> [--zoom <path>] [--filter <text>] [--size WxH] [--depth N] [--appearance dark|light]")
+            throw Failure(message: "usage: --snapshot <scanPath> <outPNG> [--zoom <path>] [--hover <path>] [--filter <text>] [--size WxH] [--depth N] [--appearance dark|light]")
         }
-        return Options(scanPath: positional[0], output: positional[1], zoom: zoom, filter: filter, size: size, depth: depth, dark: dark)
+        return Options(scanPath: positional[0], output: positional[1], zoom: zoom, hover: hover, filter: filter, size: size, depth: depth, dark: dark)
     }
 
     @MainActor
@@ -107,13 +109,25 @@ enum SnapshotCommand {
             model.zoom(to: node)
         }
 
+        var hovered: FileNode?
+        if let hover = options.hover {
+            var target = model.root ?? node
+            for component in hover.split(separator: "/") {
+                guard let next = target.children.first(where: { $0.name == component }) else {
+                    throw Failure(message: "hover path not found: \(hover)")
+                }
+                target = next
+            }
+            hovered = target
+        }
+
         let size = options.size
         let cells = TreemapLayout.layout(root: node, in: CGRect(origin: .zero, size: size),
                                          options: treemapOptions(detail: options.depth))
         let filter = options.filter
         let palette = TreemapPalette.forScheme(options.dark ? .dark : .light)
         let view = Canvas { ctx, size in
-            drawTreemap(ctx, cells: cells, size: size, filter: filter, hovered: nil, selection: nil,
+            drawTreemap(ctx, cells: cells, size: size, filter: filter, hovered: hovered, selection: nil,
                         accent: .accentColor, palette: palette)
         }
         .frame(width: size.width, height: size.height)

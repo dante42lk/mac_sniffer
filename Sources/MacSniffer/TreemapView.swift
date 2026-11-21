@@ -107,10 +107,10 @@ private func isDimmed(_ cell: TreemapCell, filter: String) -> Bool {
     !filter.isEmpty && !cell.showsChildren && !cell.node.name.localizedCaseInsensitiveContains(filter)
 }
 
-/// Paints the panes, their frosted texture and the labels. Depends only on the cells, size, filter and
-/// palette. `backdrop` paints a stand-in for the blurred desktop (the live view sits on a real blur instead).
+/// Paints the panes and their frosted texture. Depends only on the cells, size, filter and palette.
+/// `backdrop` paints a stand-in for the blurred desktop (the live view sits on a real blur instead).
 @MainActor
-func drawTreemapBase(_ ctx: GraphicsContext, cells: [TreemapCell], size: CGSize, filter: String,
+func drawTreemapPanes(_ ctx: GraphicsContext, cells: [TreemapCell], size: CGSize, filter: String,
                      palette: TreemapPalette, backdrop: Bool) {
     let bounds = CGRect(origin: .zero, size: size)
     if backdrop {
@@ -173,7 +173,41 @@ func drawTreemapBase(_ ctx: GraphicsContext, cells: [TreemapCell], size: CGSize,
         g.fill(Path(bounds), with: .tiledImage(grainTile))
     }
 
-    // Pass 2: labels stay crisp on top of the grain.
+}
+
+/// Soft diagonal glow over a folder pane: lit corner, brighter middle, lit corner (as the Windows version).
+struct GlowStyle {
+    var color: Color
+    var alphas: [Double]
+
+    static let hover = GlowStyle(color: Color(red: 1.0, green: 0xF0 / 255, blue: 0xD4 / 255),
+                                 alphas: [26 / 255, 67 / 255, 31 / 255])
+    static let scan = GlowStyle(color: Color(red: 1.0, green: 0xC4 / 255, blue: 0x75 / 255),
+                                alphas: [16 / 255, 48 / 255, 22 / 255])
+
+    var gradient: Gradient {
+        Gradient(stops: zip(alphas, [0, 0.5, 1]).map { Gradient.Stop(color: color.opacity($0), location: $1) })
+    }
+}
+
+/// Glows over the pane fills and under the labels: the hovered folder (light) and, during a scan, the folders on
+/// the active branch (warmer, fainter).
+func drawTreemapGlow(_ ctx: GraphicsContext, cells: [TreemapCell], hovered: FileNode?, active: Set<ObjectIdentifier>) {
+    for cell in cells where cell.node.isDirectory {
+        let style: GlowStyle
+        if cell.node === hovered { style = .hover }
+        else if active.contains(ObjectIdentifier(cell.node)) { style = .scan }
+        else { continue }
+        let (rect, path, _) = paneShape(cell.rect)
+        ctx.fill(path, with: .linearGradient(style.gradient,
+                                             startPoint: CGPoint(x: rect.minX, y: rect.minY),
+                                             endPoint: CGPoint(x: rect.maxX, y: rect.maxY)))
+    }
+}
+
+/// Paints the labels, crisp on top of the panes, grain and glow.
+@MainActor
+func drawTreemapLabels(_ ctx: GraphicsContext, cells: [TreemapCell], filter: String, palette: TreemapPalette) {
     for cell in cells {
         var c = ctx
         if isDimmed(cell, filter: filter) { c.opacity = 0.3 }
@@ -266,10 +300,11 @@ func drawTreemapOverlay(_ ctx: GraphicsContext, cells: [TreemapCell], hovered: F
     if let r = rect(of: selection) {
         ctx.stroke(paneShape(r).path, with: .color(accent), lineWidth: 2.5)
     }
-    if let r = rect(of: hovered) {
+    if let hovered, let r = rect(of: hovered) {
+        // A hovered folder is marked by its glow; files get the outline.
         let pane = paneShape(r).path
-        ctx.fill(pane, with: .color(.white.opacity(0.10)))
-        ctx.stroke(pane, with: .color(.white.opacity(0.9)), lineWidth: 1.5)
+        if !hovered.isDirectory { ctx.fill(pane, with: .color(.white.opacity(0.10))) }
+        ctx.stroke(pane, with: .color(.white.opacity(hovered.isDirectory ? 0.55 : 0.9)), lineWidth: 1.5)
     }
 }
 
@@ -277,7 +312,9 @@ func drawTreemapOverlay(_ ctx: GraphicsContext, cells: [TreemapCell], hovered: F
 @MainActor
 func drawTreemap(_ ctx: GraphicsContext, cells: [TreemapCell], size: CGSize, filter: String,
                  hovered: FileNode?, selection: FileNode?, accent: Color, palette: TreemapPalette) {
-    drawTreemapBase(ctx, cells: cells, size: size, filter: filter, palette: palette, backdrop: true)
+    drawTreemapPanes(ctx, cells: cells, size: size, filter: filter, palette: palette, backdrop: true)
+    drawTreemapGlow(ctx, cells: cells, hovered: hovered, active: [])
+    drawTreemapLabels(ctx, cells: cells, filter: filter, palette: palette)
     drawTreemapOverlay(ctx, cells: cells, hovered: hovered, selection: selection, accent: accent)
 }
 
@@ -308,7 +345,7 @@ private struct FrostedBackdrop: NSViewRepresentable {
     func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
-/// The expensive layer: redrawn only when the layout token, size or filter changes (not on hover).
+/// The expensive layer (panes and grain): redrawn only when the layout token, size or filter changes (not on hover).
 private struct TreemapBaseLayer: View, Equatable {
     let cells: [TreemapCell]
     let token: Int
@@ -322,8 +359,51 @@ private struct TreemapBaseLayer: View, Equatable {
 
     var body: some View {
         Canvas { ctx, size in
-            drawTreemapBase(ctx, cells: cells, size: size, filter: filter, palette: palette, backdrop: false)
+            drawTreemapPanes(ctx, cells: cells, size: size, filter: filter, palette: palette, backdrop: false)
         }
+    }
+}
+
+/// Folder glows, between the panes and the labels. Redrawn when the hovered folder or the active branch changes;
+/// hovering files or moving within one folder does not touch it.
+private struct TreemapGlowLayer: View, Equatable {
+    let cells: [TreemapCell]
+    let token: Int
+    let hovered: FileNode?
+    let active: Set<ObjectIdentifier>
+    private let hoveredFolder: ObjectIdentifier?
+
+    init(cells: [TreemapCell], token: Int, hovered: FileNode?, active: Set<ObjectIdentifier>) {
+        self.cells = cells
+        self.token = token
+        let folder = hovered?.isDirectory == true ? hovered : nil
+        self.hovered = folder
+        self.active = active
+        hoveredFolder = folder.map(ObjectIdentifier.init)
+    }
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.token == b.token && a.hoveredFolder == b.hoveredFolder && a.active == b.active
+    }
+
+    var body: some View {
+        Canvas { ctx, _ in drawTreemapGlow(ctx, cells: cells, hovered: hovered, active: active) }
+    }
+}
+
+/// The labels, redrawn only with the base layer's inputs so a glow change never re-measures text.
+private struct TreemapLabelLayer: View, Equatable {
+    let cells: [TreemapCell]
+    let token: Int
+    let filter: String
+    let palette: TreemapPalette
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.token == b.token && a.filter == b.filter && a.palette == b.palette
+    }
+
+    var body: some View {
+        Canvas { ctx, _ in drawTreemapLabels(ctx, cells: cells, filter: filter, palette: palette) }
     }
 }
 
@@ -380,6 +460,9 @@ struct TreemapView: View {
     @State private var token = 0
     @State private var pointer: CGPoint?
     @State private var rightClicks = RightClickMonitor()
+    @State private var tooltipVisible = false
+    @State private var tooltipTask: Task<Void, Never>?
+    @State private var tooltipPath: String?
     @FocusState private var focused: Bool
 
     private struct LayoutKey: Equatable {
@@ -398,10 +481,17 @@ struct TreemapView: View {
                 TreemapBaseLayer(cells: cells, token: token, size: geo.size, filter: model.filterText,
                                  palette: .forScheme(colorScheme))
                     .equatable()
+                TreemapGlowLayer(cells: cells, token: token, hovered: model.hovered, active: model.activeBranch)
+                    .equatable()
+                    .allowsHitTesting(false)
+                TreemapLabelLayer(cells: cells, token: token, filter: model.filterText,
+                                  palette: .forScheme(colorScheme))
+                    .equatable()
+                    .allowsHitTesting(false)
                 TreemapOverlayLayer(cells: cells, token: token, hovered: model.hovered, selection: model.selection)
                     .equatable()
                     .allowsHitTesting(false)
-                if let pointer, let node = model.hovered {
+                if tooltipVisible, let pointer, let node = model.hovered {
                     tooltip(for: node)
                         .offset(x: pointer.x + 14, y: pointer.y + 18)
                         .modifier(TooltipFlip(pointer: pointer, size: geo.size))
@@ -416,10 +506,22 @@ struct TreemapView: View {
                     pointer = point
                     // Hover stops while a menu is tracking, so the menu is always built for the cell under the pointer.
                     model.resolvePointerTarget(cells: cells, at: point)
+                    tooltipPath = model.hovered?.path
+                    restartTooltip()   // any movement hides it; it returns after the pointer rests
                 case .ended:
                     // Deliberately keeps `contextMenuTarget`: the menu opening can end the hover.
                     pointer = nil
                     if model.hovered != nil { model.hovered = nil }
+                    tooltipPath = nil
+                    restartTooltip()
+                }
+            }
+            .onChange(of: model.hovered.map(ObjectIdentifier.init)) { _, _ in
+                // A live update can swap the node under a still pointer; the same path keeps the tooltip as is.
+                let path = model.hovered?.path
+                if path != tooltipPath {
+                    tooltipPath = path
+                    restartTooltip()
                 }
             }
             .simultaneousGesture(SpatialTapGesture(count: 1).onEnded { tap in
@@ -466,13 +568,30 @@ struct TreemapView: View {
         model.resolvePointerTarget(cells: cells, at: pointer)
     }
 
+    /// Hides the tooltip and, if the pointer is over something, shows it after 350 ms of stillness.
+    private func restartTooltip() {
+        tooltipTask?.cancel()
+        tooltipTask = nil
+        tooltipVisible = false
+        guard model.hovered != nil else { return }
+        tooltipTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            tooltipVisible = true
+        }
+    }
+
     private func tooltip(for node: FileNode) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(node.path).font(.system(size: 11, weight: .medium)).lineLimit(3).truncationMode(.middle)
-            Text(node.isDirectory ? "\(formatBytes(node.size)) — \(node.fileCount) files" : formatBytes(node.size))
-                .font(.system(size: 11)).foregroundStyle(.secondary)
-            if node.isDirectory && node.isUnreadable {
-                Text("Can\u{2019}t be read without permission").font(.system(size: 11)).foregroundStyle(.secondary)
+        let lines = tooltipLines(for: node, now: Date().timeIntervalSince1970)
+        return VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                if line.isEmpty {
+                    Color.clear.frame(height: 4)
+                } else if index == 0 {
+                    Text(line).font(.system(size: 11, weight: .medium)).lineLimit(3).truncationMode(.middle)
+                } else {
+                    Text(line).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
@@ -492,7 +611,7 @@ private struct TooltipFlip: ViewModifier {
     func body(content: Content) -> some View {
         content
             .offset(x: pointer.x > size.width - 380 ? -(pointer.x - (size.width - 380)) - 0 : 0,
-                    y: pointer.y > size.height - 90 ? -60 : 0)
+                    y: pointer.y > size.height - 150 ? -120 : 0)
     }
 }
 
