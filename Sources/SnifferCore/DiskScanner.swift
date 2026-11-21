@@ -50,6 +50,9 @@ public final class DiskScanner: Sendable {
     private static let bufferSize = 64 * 1024
 
     private let rootPath: String
+    /// Every path the walk skips: `ScanOptions.excludedPaths`, the Trash folders and, for `/`,
+    /// `/System/Volumes`. Normalized (no trailing slash).
+    public let excludedPaths: Set<String>
     private let allowedDevices: [dev_t]
     /// Excluded paths, keyed by parent directory path, so each directory costs one lookup.
     private let excludedNames: [String: Set<String>]
@@ -86,13 +89,16 @@ public final class DiskScanner: Sendable {
         hardLinks = OSAllocatedUnfairLock(initialState: options.knownHardLinks)
 
         var byParent: [String: Set<String>] = [:]
+        var normalizedExcluded: Set<String> = []
         for path in excluded {
             let normalized = DiskScanner.normalize(path)
+            normalizedExcluded.insert(normalized)
             guard normalized != "/", let slash = normalized.lastIndex(of: "/") else { continue }
             let parent = slash == normalized.startIndex ? "/" : String(normalized[..<slash])
             byParent[parent, default: []].insert(String(normalized[normalized.index(after: slash)...]))
         }
         excludedNames = byParent
+        excludedPaths = normalizedExcluded
     }
 
     /// Hard links counted so far (including `ScanOptions.knownHardLinks`). Call after the stream finishes.

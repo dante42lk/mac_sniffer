@@ -84,6 +84,13 @@ public final class FileNode {
         parent.propagate(sizeDelta: -size, countDelta: -fileCount, unreadableDelta: -unreadableCount)
     }
 
+    /// Sets a file's allocated size and adds the difference to every ancestor. Ignored for directories,
+    /// whose size is always the sum of their children.
+    public func setSize(_ newSize: Int64) {
+        guard !isDirectory, newSize != size else { return }
+        propagate(sizeDelta: newSize - size, countDelta: 0, unreadableDelta: 0)
+    }
+
     /// True for `self`.
     public func isDescendant(of other: FileNode) -> Bool {
         var node: FileNode? = self

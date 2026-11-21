@@ -49,6 +49,12 @@ enum FullDiskAccessBannerKind: Equatable {
     @ObservationIgnored private var fullDiskAccessGrantedDuringScan = false
     /// Directories of the current scan that could not be listed.
     private(set) var unreadableCount = 0
+    /// The watcher overflowed or could not start: the map no longer follows changes on disk.
+    private(set) var liveUpdatesStopped = false
+    /// Off in tests that feed `applyWatcherEvent` directly.
+    @ObservationIgnored var watchesFileSystem = true
+    /// A watcher is running on the current root.
+    var isFollowingChanges: Bool { watcher != nil }
     @ObservationIgnored var trasher: any Trasher = SystemTrasher()
 
     @ObservationIgnored private var history = NavigationHistory<FileNode>()
@@ -58,6 +64,11 @@ enum FullDiskAccessBannerKind: Equatable {
     /// Identifies the current scan; a consuming task whose token no longer matches must not touch state.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var rootURL: URL?
+    /// Follows the finished scan's root; its deinit stops the stream when the model goes away.
+    @ObservationIgnored private var watcher: FolderWatcher?
+    @ObservationIgnored private var watchTask: Task<Void, Never>?
+    /// Reconciles change batches with the tree; set when a scan finishes.
+    @ObservationIgnored private var treeChanges: TreeChanges?
 
     /// How often the map and the status bar are refreshed while a scan is running.
     private static let revisionInterval: Duration = .milliseconds(400)
@@ -131,6 +142,7 @@ enum FullDiskAccessBannerKind: Equatable {
 
     func startScan(_ url: URL) {
         cancelRunningScan()
+        stopWatching()
         generation += 1
         let token = generation
 
@@ -154,6 +166,7 @@ enum FullDiskAccessBannerKind: Equatable {
         fullDiskAccessGrantedDuringScan = false
         trashedBytes = 0
         quickLookURL = nil
+        liveUpdatesStopped = false
         scanState = .scanning
         treeRevision += 1
 
@@ -182,6 +195,7 @@ enum FullDiskAccessBannerKind: Equatable {
             self.treeRevision += 1
             self.scanState = .finished
             self.scanEnded()
+            self.startWatching(root: builder.root, scanner: scanner, token: token)
             self.scanTask = nil
             self.scanner = nil
             self.builder = nil
@@ -192,6 +206,7 @@ enum FullDiskAccessBannerKind: Equatable {
         guard scanState == .scanning else { return }
         let builder = self.builder
         cancelRunningScan()
+        stopWatching()
         if let builder {
             // Nothing is applied after cancellation, so this matches the tree on the map.
             progress = builder.progress
@@ -215,13 +230,15 @@ enum FullDiskAccessBannerKind: Equatable {
 
     func goBack() {
         while let node = history.goBack() {
-            if isLive(node) { setZoomNode(node); return }
+            // A live removal can leave the current zoom folder off its history entry; skip that repeat too.
+            if isLive(node), node !== zoomNode { setZoomNode(node); return }
         }
     }
 
     func goForward() {
         while let node = history.goForward() {
-            if isLive(node) { setZoomNode(node); return }
+            // A live removal can leave the current zoom folder off its history entry; skip that repeat too.
+            if isLive(node), node !== zoomNode { setZoomNode(node); return }
         }
     }
 
@@ -259,9 +276,11 @@ enum FullDiskAccessBannerKind: Equatable {
         refreshVolumeCapacity()
     }
 
-    private func removeFromTree(_ node: FileNode) {
+    /// `recordsHistory` false (live removals): a removed zoom folder falls back to its parent without a
+    /// history entry. `bumpsRevision` false lets a batch bump `treeRevision` once.
+    private func removeFromTree(_ node: FileNode, recordsHistory: Bool = true, bumpsRevision: Bool = true) {
         if let zoom = zoomNode, zoom.isDescendant(of: node), let parent = node.parent {
-            history.visit(parent)
+            if recordsHistory { history.visit(parent) }
             zoomNode = parent
         }
         if let selected = selection, selected.isDescendant(of: node) { selection = nil }
@@ -272,7 +291,118 @@ enum FullDiskAccessBannerKind: Equatable {
             if previewed == path || previewed.hasPrefix(path + "/") { quickLookURL = nil }
         }
         node.removeFromParent()
+        if bumpsRevision { treeRevision += 1 }
+    }
+
+    // MARK: - Live changes
+
+    /// Starts following the root of a scan that finished normally.
+    private func startWatching(root: FileNode, scanner: DiskScanner, token: Int) {
+        let excluded = scanner.excludedPaths
+        treeChanges = TreeChanges(root: root, ignoredPaths: excluded, knownHardLinks: scanner.seenHardLinks())
+        guard watchesFileSystem else { return }
+        guard let watcher = FolderWatcher(rootPath: root.name, ignoredPaths: excluded) else {
+            liveUpdatesStopped = true
+            return
+        }
+        self.watcher = watcher
+        let events = watcher.events
+        // Batches are applied one at a time, so a batch never races a sub-scan started by the previous one.
+        watchTask = Task { [weak self] in
+            for await event in events {
+                guard let self, self.generation == token, !Task.isCancelled else { return }
+                await self.applyWatcherEvent(event)
+            }
+        }
+    }
+
+    private func stopWatching() {
+        watchTask?.cancel()
+        watchTask = nil
+        watcher?.stop()
+        watcher = nil
+        treeChanges = nil
+    }
+
+    /// Applies one watcher event: removals, resizes and added files at once (one `treeRevision` bump), then
+    /// sub-scans added folders and attaches them (another bump). Results of a superseded scan are dropped.
+    func applyWatcherEvent(_ event: WatcherEvent) async {
+        guard scanState == .finished, let root, let changes = treeChanges, changes.root === root else { return }
+        let token = generation
+        let paths: [String]
+        switch event {
+        case .overflow:
+            liveUpdatesStopped = true
+            stopWatching()
+            return
+        case .changed(let changed):
+            paths = changed
+        }
+
+        var applied = false
+        var folders: [(parent: FileNode, path: String)] = []
+        for change in changes.plan(for: paths) {
+            switch change {
+            case .remove(let node):
+                guard node !== root, isLive(node) else { continue }
+                removeFromTree(node, recordsHistory: false, bumpsRevision: false)
+                applied = true
+            case .resize(let node, let size, let times):
+                guard isLive(node) else { continue }
+                node.setSize(size)
+                node.created = times.created
+                node.modified = times.modified
+                node.accessed = times.accessed
+                applied = true
+            case .addFile(let parent, let entry):
+                // The plan saw no such child just now, and nothing in this loop adds one with that name.
+                guard isLive(parent) else { continue }
+                let file = FileNode(name: entry.name, isDirectory: false, size: entry.size)
+                file.created = entry.created
+                file.modified = entry.modified
+                file.accessed = entry.accessed
+                file.device = entry.device
+                file.fileID = entry.fileID
+                parent.addChild(file)
+                applied = true
+            case .addFolder(let parent, let path):
+                folders.append((parent, path))
+            }
+        }
+        if applied { liveTreeChanged() }
+
+        guard !folders.isEmpty else { return }
+        var options = ScanOptions()
+        options.excludedPaths = changes.ignoredPaths
+        options.excludesTrash = false // Already in the ignored set.
+        var attached = false
+        for (parent, path) in folders {
+            options.knownHardLinks = changes.knownHardLinks
+            let scanner = DiskScanner(root: URL(fileURLWithPath: path), options: options)
+            let builder = ScanTreeBuilder(subtreeRootPath: path)
+            await withTaskCancellationHandler {
+                for await batch in scanner.listings() { builder.apply(batch) }
+            } onCancel: {
+                scanner.cancel()
+            }
+            guard generation == token, !Task.isCancelled else { return }
+            var st = stat()
+            guard isLive(parent), !Self.hasChild(parent, named: builder.root.name),
+                  lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { continue }
+            parent.addChild(builder.root)
+            changes.knownHardLinks.formUnion(scanner.seenHardLinks())
+            attached = true
+        }
+        if attached { liveTreeChanged() }
+    }
+
+    private func liveTreeChanged() {
+        if let root, unreadableCount != root.unreadableCount { unreadableCount = root.unreadableCount }
         treeRevision += 1
+    }
+
+    private static func hasChild(_ node: FileNode, named name: String) -> Bool {
+        node.children.contains { $0.name == name }
     }
 
     private static func isNoSuchFile(_ error: any Error) -> Bool {

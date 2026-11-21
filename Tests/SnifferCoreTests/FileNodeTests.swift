@@ -13,6 +13,17 @@ import Testing
         return (root, a, x, y)
     }
 
+    @Test func setSizePropagatesDelta() {
+        let t = makeTree()
+        t.x.setSize(400)
+        #expect(t.x.size == 400)
+        #expect(t.a.size == 450)
+        #expect(t.root.size == 450)
+        #expect(t.root.fileCount == 2)
+        t.a.setSize(1)
+        #expect(t.a.size == 450)
+    }
+
     @Test func addChildPropagatesSizeAndCount() {
         let t = makeTree()
         #expect(t.root.size == 150)

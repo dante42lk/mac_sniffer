@@ -1,0 +1,244 @@
+import Foundation
+import Testing
+@testable import SnifferCore
+
+/// A throwaway directory tree, scanned into a `FileNode` tree.
+private struct Fixture {
+    let root: URL
+    var path: String { root.path }
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("TreeChanges-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    func path(_ relative: String) -> String { root.appendingPathComponent(relative).path }
+
+    func file(_ relative: String, bytes: Int) throws {
+        let url = root.appendingPathComponent(relative)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(count: bytes).write(to: url)
+    }
+
+    func allocated(_ relative: String) -> Int64 {
+        var st = stat()
+        guard lstat(path(relative), &st) == 0 else { return -1 }
+        return Int64(st.st_blocks) * 512
+    }
+
+    /// Scans the fixture; the scanner's excluded set becomes the ignored paths, its hard links the known set.
+    func scan(options: ScanOptions = ScanOptions()) async -> TreeChanges {
+        let scanner = DiskScanner(root: root, options: options)
+        let builder = ScanTreeBuilder(rootPath: root.path)
+        for await batch in scanner.listings() { builder.apply(batch) }
+        return TreeChanges(root: builder.root, ignoredPaths: scanner.excludedPaths,
+                           knownHardLinks: scanner.seenHardLinks())
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+@Suite struct TreeChangesTests {
+    @Test func findWalksComponents() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("a/b/c.bin", bytes: 10)
+        let changes = await f.scan()
+        #expect(changes.find(path: f.path) === changes.root)
+        #expect(changes.find(path: f.path("a/b/c.bin"))?.name == "c.bin")
+        #expect(changes.find(path: f.path("a/b/"))?.name == "b")
+        #expect(changes.find(path: f.path("a/x")) == nil)
+        #expect(changes.find(path: "/elsewhere/a") == nil)
+    }
+
+    @Test func createdFileIsAdded() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("sub/old.bin", bytes: 10)
+        let changes = await f.scan()
+        try f.file("sub/new.bin", bytes: 20_000)
+        let plan = changes.plan(for: [f.path("sub/new.bin")])
+        #expect(plan.count == 1)
+        guard case .addFile(let parent, let entry) = plan.first else { Issue.record("expected addFile"); return }
+        #expect(parent === changes.find(path: f.path("sub")))
+        #expect(entry.name == "new.bin")
+        #expect(entry.size == f.allocated("sub/new.bin"))
+        #expect(entry.fileID != 0)
+        #expect(entry.modified > 0)
+    }
+
+    @Test func deletedFileIsRemoved() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("sub/old.bin", bytes: 10)
+        let changes = await f.scan()
+        let node = try #require(changes.find(path: f.path("sub/old.bin")))
+        try FileManager.default.removeItem(atPath: f.path("sub/old.bin"))
+        let plan = changes.plan(for: [f.path("sub/old.bin")])
+        #expect(plan.count == 1)
+        guard case .remove(let removed) = plan.first else { Issue.record("expected remove"); return }
+        #expect(removed === node)
+    }
+
+    @Test func renameRemovesOldAndAddsNew() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("old.bin", bytes: 10)
+        let changes = await f.scan()
+        try FileManager.default.moveItem(atPath: f.path("old.bin"), toPath: f.path("new.bin"))
+        let plan = changes.plan(for: [f.path("old.bin"), f.path("new.bin")])
+        #expect(plan.count == 2)
+        #expect(plan.contains { if case .remove(let n) = $0 { n.name == "old.bin" } else { false } })
+        #expect(plan.contains { if case .addFile(_, let e) = $0 { e.name == "new.bin" } else { false } })
+    }
+
+    @Test func nestedFolderTreeIsOneAddFolder() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("keep.bin", bytes: 10)
+        let changes = await f.scan()
+        try f.file("new/a/b/deep.bin", bytes: 10)
+        try f.file("new/a/top.bin", bytes: 10)
+        // Deepest first on purpose: planning sorts them.
+        let plan = changes.plan(for: [f.path("new/a/b/deep.bin"), f.path("new/a/b"), f.path("new/a/top.bin"),
+                                      f.path("new/a"), f.path("new")])
+        #expect(plan.count == 1)
+        guard case .addFolder(let parent, let path) = plan.first else { Issue.record("expected addFolder"); return }
+        #expect(parent === changes.root)
+        #expect(path == f.path("new"))
+    }
+
+    @Test func missingParentAddsTopmostFolder() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("keep.bin", bytes: 10)
+        let changes = await f.scan()
+        try f.file("new/a/deep.bin", bytes: 10)
+        // Only the file's own event arrives.
+        let plan = changes.plan(for: [f.path("new/a/deep.bin")])
+        #expect(plan.count == 1)
+        guard case .addFolder(let parent, let path) = plan.first else { Issue.record("expected addFolder"); return }
+        #expect(parent === changes.root)
+        #expect(path == f.path("new"))
+    }
+
+    @Test func grownFileIsResized() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("grow.bin", bytes: 10)
+        let changes = await f.scan()
+        let node = try #require(changes.find(path: f.path("grow.bin")))
+        try f.file("grow.bin", bytes: 200_000)
+        let plan = changes.plan(for: [f.path("grow.bin")])
+        #expect(plan.count == 1)
+        guard case .resize(let resized, let size, let times) = plan.first else { Issue.record("expected resize"); return }
+        #expect(resized === node)
+        #expect(size == f.allocated("grow.bin"))
+        #expect(times.modified > 0)
+        // Unchanged size: nothing to do.
+        node.setSize(size)
+        #expect(changes.plan(for: [f.path("grow.bin")]).isEmpty)
+    }
+
+    @Test func unchangedAndUnrelatedPathsPlanNothing() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("sub/a.bin", bytes: 10)
+        let changes = await f.scan()
+        #expect(changes.plan(for: [f.path, f.path("sub"), f.path("sub/a.bin"), f.path("gone.bin"),
+                                   "/definitely/not/here"]).isEmpty)
+    }
+
+    @Test func excludedAndTrashPathsAreIgnored() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("skip/x.bin", bytes: 10)
+        try f.file("home/.Trash/old.bin", bytes: 10)
+        try f.file("keep.bin", bytes: 10)
+        var options = ScanOptions()
+        options.excludedPaths = [f.path("skip")]
+        options.homeDirectory = f.path("home")
+        let changes = await f.scan(options: options)
+        #expect(changes.find(path: f.path("skip")) == nil)
+        try f.file("skip/new.bin", bytes: 10)
+        try f.file("home/.Trash/new/y.bin", bytes: 10)
+        #expect(changes.plan(for: [f.path("skip/new.bin"), f.path("skip"), f.path("home/.Trash/new/y.bin"),
+                                   f.path("home/.Trash/new")]).isEmpty)
+        #expect(FolderWatcher.relevantPaths([f.path("skip/new.bin"), f.path("home/.Trash/new"), f.path("keep.bin")],
+                                            root: f.path, resolvedRoot: f.path,
+                                            ignoredPaths: changes.ignoredPaths) == [f.path("keep.bin")])
+    }
+
+    @Test func unreadableParentIsIgnored() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("keep.bin", bytes: 10)
+        let changes = await f.scan()
+        try f.file("locked/x.bin", bytes: 10)
+        let locked = FileNode(name: "locked", isDirectory: true)
+        locked.isUnreadable = true
+        changes.root.addChild(locked)
+        #expect(changes.plan(for: [f.path("locked/x.bin")]).isEmpty)
+    }
+
+    @Test func knownHardLinkIsAddedWithZeroSize() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("a.bin", bytes: 50_000)
+        try FileManager.default.linkItem(atPath: f.path("a.bin"), toPath: f.path("b.bin"))
+        let changes = await f.scan()
+        let before = changes.root.size
+        #expect(before == f.allocated("a.bin"))
+        try FileManager.default.linkItem(atPath: f.path("a.bin"), toPath: f.path("c.bin"))
+        let plan = changes.plan(for: [f.path("c.bin")])
+        guard case .addFile(_, let entry) = plan.first else { Issue.record("expected addFile"); return }
+        #expect(entry.size == 0)
+    }
+
+    @Test func newHardLinksCountOnceWithinABatch() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("keep.bin", bytes: 10)
+        let changes = await f.scan()
+        try f.file("x.bin", bytes: 50_000)
+        try FileManager.default.linkItem(atPath: f.path("x.bin"), toPath: f.path("y.bin"))
+        let sizes = changes.plan(for: [f.path("x.bin"), f.path("y.bin")]).compactMap { change -> Int64? in
+            if case .addFile(_, let entry) = change { entry.size } else { nil }
+        }
+        #expect(sizes.sorted() == [0, f.allocated("x.bin")])
+    }
+
+    @Test func relevantPathsMapsResolvedRootAndDeduplicates() {
+        let paths = FolderWatcher.relevantPaths(
+            ["/private/var/r/a", "/private/var/r/a", "/private/var/r/b/", "/private/var/r", "/var/r/c", "/other/x"],
+            root: "/var/r", resolvedRoot: "/private/var/r", ignoredPaths: ["/var/r/c"])
+        #expect(paths == ["/var/r/a", "/var/r/b"])
+    }
+
+    @Test func watcherReportsCreatedFile() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let watcher = try #require(FolderWatcher(rootPath: f.path))
+        defer { watcher.stop() }
+        try await Task.sleep(for: .milliseconds(200))
+        try f.file("hello.bin", bytes: 10)
+        let found = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await event in watcher.events {
+                    if case .changed(let paths) = event, paths.contains(f.path("hello.bin")) { return true }
+                }
+                return false
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(10))
+                watcher.stop()
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            watcher.stop()
+            return first
+        }
+        #expect(found)
+    }
+}

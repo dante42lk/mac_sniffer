@@ -187,6 +187,10 @@ struct StatusBar: View {
                      : "\(model.unreadableCount) folders couldn\u{2019}t be read")
                     .foregroundStyle(.secondary)
             }
+            if model.liveUpdatesStopped {
+                Text("Changes are no longer followed \u{2014} Rescan to refresh")
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             if model.trashedBytes > 0 {
                 Text("Moved to Trash: \(formatBytes(model.trashedBytes)) \u{2014} empty the Trash to free it")
