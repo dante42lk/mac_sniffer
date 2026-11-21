@@ -343,6 +343,7 @@ enum FullDiskAccessBannerKind: Equatable {
             if previewed == path || previewed.hasPrefix(path + "/") { quickLookURL = nil }
         }
         node.removeFromParent()
+        if let root, unreadableCount != root.unreadableCount { unreadableCount = root.unreadableCount }
         if bumpsRevision { treeRevision += 1 }
     }
 
@@ -381,8 +382,8 @@ enum FullDiskAccessBannerKind: Equatable {
     }
 
     /// Applies one watcher event: removals, renames, resizes and added files at once, then sub-scans added folders
-    /// and attaches them; one coalesced `treeRevision` bump if anything changed. Results of a superseded scan are
-    /// dropped.
+    /// and attaches them. Requests a coalesced `treeRevision` bump after the immediate changes and another after
+    /// the attached folders, each only if something was applied. Results of a superseded scan are dropped.
     func applyWatcherEvent(_ event: WatcherEvent) async {
         guard scanState == .finished, let root, let changes = treeChanges, changes.root === root else { return }
         let token = generation
@@ -432,10 +433,10 @@ enum FullDiskAccessBannerKind: Equatable {
                 folders.append((parent, path))
             }
         }
-        guard !folders.isEmpty else {
-            if applied { liveTreeChanged() }
-            return
-        }
+        // Show what is already applied before the sub-scans, which can take a while.
+        if applied { liveTreeChanged() }
+        guard !folders.isEmpty else { return }
+        applied = false
         var options = ScanOptions()
         options.excludedPaths = changes.ignoredPaths
         options.excludesTrash = false // Already in the ignored set.

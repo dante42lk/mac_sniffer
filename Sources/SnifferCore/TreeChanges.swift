@@ -21,7 +21,7 @@ public enum TreeChange {
     case addFile(parent: FileNode, entry: ScannedEntry)
     /// A directory at `path` (a child of `parent`) to scan and attach; it covers everything below it.
     case addFolder(parent: FileNode, path: String)
-    /// A file whose allocated size changed.
+    /// The same file (device and file id) with a changed allocated size or modification time.
     case resize(FileNode, size: Int64, times: FileTimes)
     /// The same item (device and file id) now has a name differing only in case, as after a case-only rename
     /// on a case-insensitive volume, where the old spelling still resolves.
@@ -102,8 +102,9 @@ public final class TreeChanges {
                 if !exists {
                     changes.append(.remove(node))
                     covered.insert(path)
-                } else if node.isDirectory != isDirectoryOnDisk {
-                    // Replaced by a different kind of item: drop it and add what is there now.
+                } else if node.isDirectory != isDirectoryOnDisk || Self.identityChanged(node, st) {
+                    // Replaced by a different kind of item, or by another item of the same kind (an atomic save,
+                    // a folder renamed away and recreated): drop it and add what is there now.
                     changes.append(.remove(node))
                     covered.insert(path)
                     if let parent = node.parent, let change = addition(under: parent, path: path, stat: st) {
@@ -113,7 +114,10 @@ public final class TreeChanges {
                     let allocated = Self.allocatedSize(st)
                     // A link that was counted as 0 (counted elsewhere) stays 0.
                     let size = st.st_nlink > 1 && node.size == 0 ? 0 : allocated
-                    if size != node.size { changes.append(.resize(node, size: size, times: Self.times(st))) }
+                    let times = Self.times(st)
+                    if size != node.size || times.modified != node.modified {
+                        changes.append(.resize(node, size: size, times: times))
+                    }
                 }
                 continue
             }
@@ -159,6 +163,11 @@ public final class TreeChanges {
         return .addFile(parent: parent, entry: ScannedEntry(
             name: name, size: size, directoryID: nil, created: times.created, modified: times.modified,
             accessed: times.accessed, device: st.st_dev, fileID: UInt64(st.st_ino)))
+    }
+
+    /// The node knows its identity and the path now names another item (other device or inode).
+    private static func identityChanged(_ node: FileNode, _ st: stat) -> Bool {
+        node.fileID != 0 && (node.fileID != UInt64(st.st_ino) || node.device != st.st_dev)
     }
 
     private func isAllowed(_ st: stat) -> Bool {

@@ -486,6 +486,27 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
         #expect(model.fullDiskAccessBanner == nil)
     }
 
+    @Test func trashingUnreadableFolderUpdatesUnreadableCount() async throws {
+        let dir = try makeTree()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let locked = dir.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        let model = AppModel()
+        model.watchesFileSystem = false
+        model.trasher = RecordingTrasher()
+        model.startScan(dir)
+        #expect(await waitFor(model, [.finished]))
+        #expect(model.unreadableCount == 1)
+        let node = try #require(model.root?.children.first { $0.name == "locked" })
+
+        model.trash(node)
+
+        #expect(model.lastError == nil)
+        #expect(model.unreadableCount == 0)
+    }
+
     @Test func fullDiskAccessGrantDuringScanOffersRescanWhenItEnds() async throws {
         let dir = try makeTree()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -154,23 +154,89 @@ private struct DeletingTrasher: Trasher {
         #expect(root.fileCount == count)
     }
 
-    @Test func oneRevisionBumpPerBatch() async throws {
+    /// One bump for the immediate changes and one after the sub-scans, each only if that part changed something.
+    @Test func revisionBumpsPerBatch() async throws {
         let (model, dir) = try await scanned()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let revision = model.treeRevision
+        var revision = model.treeRevision
+
+        // Immediate changes only: one bump.
         try FileManager.default.removeItem(at: dir.appendingPathComponent("a.bin"))
+        try Data(count: 100).write(to: dir.appendingPathComponent("y.bin"))
+        await model.applyWatcherEvent(.changed([dir.appendingPathComponent("a.bin").path,
+                                                dir.appendingPathComponent("y.bin").path]))
+        #expect(model.treeRevision == revision + 1)
+        revision = model.treeRevision
+
+        // Folders only: one bump, after attaching.
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("new"), withIntermediateDirectories: true)
         try Data(count: 100).write(to: dir.appendingPathComponent("new/x.bin"))
-
-        await model.applyWatcherEvent(.changed([dir.appendingPathComponent("a.bin").path,
-                                                dir.appendingPathComponent("new").path]))
+        await model.applyWatcherEvent(.changed([dir.appendingPathComponent("new").path]))
         #expect(child(model.root, "new/x.bin") != nil)
         #expect(model.treeRevision == revision + 1)
+        revision = model.treeRevision
+
+        // Mixed: one bump before the sub-scan, one after.
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("y.bin"))
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("more"), withIntermediateDirectories: true)
+        try Data(count: 100).write(to: dir.appendingPathComponent("more/z.bin"))
+        await model.applyWatcherEvent(.changed([dir.appendingPathComponent("y.bin").path,
+                                                dir.appendingPathComponent("more").path]))
+        #expect(child(model.root, "more/z.bin") != nil)
+        #expect(model.treeRevision == revision + 2)
+        revision = model.treeRevision
 
         // Nothing changed: no bump.
         await model.applyWatcherEvent(.changed([dir.appendingPathComponent("sub/b.bin").path,
                                                 dir.appendingPathComponent("gone.bin").path]))
-        #expect(model.treeRevision == revision + 1)
+        #expect(model.treeRevision == revision)
+    }
+
+    @Test func fileReplacedByRenameCanBeTrashed() async throws {
+        let (model, dir) = try await scanned()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        model.trasher = DeletingTrasher()
+        let root = try #require(model.root)
+        let old = try #require(child(root, "a.bin"))
+        let url = dir.appendingPathComponent("a.bin"), temp = dir.appendingPathComponent("a.bin.tmp")
+        try Data(count: 10_000).write(to: temp)
+        #expect(rename(temp.path, url.path) == 0) // atomic save: same size, new inode
+
+        await model.applyWatcherEvent(.changed([temp.path, url.path]))
+
+        let replaced = try #require(child(root, "a.bin"))
+        #expect(replaced !== old)
+        var st = stat()
+        #expect(lstat(url.path, &st) == 0)
+        #expect(replaced.fileID == UInt64(st.st_ino))
+        #expect(root.children.filter { $0.name == "a.bin" }.count == 1)
+        model.trash(replaced)
+        #expect(model.lastError == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(child(root, "a.bin") == nil)
+    }
+
+    @Test func folderRenamedAwayAndRecreatedIsNotDoubleCounted() async throws {
+        let (model, dir) = try await scanned()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        model.trasher = DeletingTrasher()
+        let root = try #require(model.root)
+        let sub = dir.appendingPathComponent("sub"), backup = dir.appendingPathComponent("sub.bak")
+        try FileManager.default.moveItem(at: sub, to: backup)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+
+        await model.applyWatcherEvent(.changed([sub.path, backup.path]))
+
+        let scanner = DiskScanner(root: dir)
+        let truth = ScanTreeBuilder(rootPath: dir.path)
+        for await batch in scanner.listings() { truth.apply(batch) }
+        #expect(root.size == truth.root.size)
+        #expect(root.fileCount == truth.root.fileCount)
+        let recreated = try #require(child(root, "sub"))
+        #expect(recreated.children.isEmpty)
+        #expect(child(root, "sub.bak/deep/c.bin") != nil)
+        model.trash(recreated)
+        #expect(model.lastError == nil)
     }
 
     @Test func liveBumpsAreCoalescedWithATrailingBump() async throws {

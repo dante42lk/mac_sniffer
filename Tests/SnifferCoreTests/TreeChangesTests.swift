@@ -143,9 +143,73 @@ private struct Fixture {
         #expect(resized === node)
         #expect(size == f.allocated("grow.bin"))
         #expect(times.modified > 0)
-        // Unchanged size: nothing to do.
+        // Unchanged size and time: nothing to do.
         node.setSize(size)
+        node.modified = times.modified
         #expect(changes.plan(for: [f.path("grow.bin")]).isEmpty)
+    }
+
+    @Test func sameSizeRewriteRefreshesTimes() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("same.bin", bytes: 1_000)
+        let changes = await f.scan()
+        let node = try #require(changes.find(path: f.path("same.bin")))
+        let url = f.root.appendingPathComponent("same.bin")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)],
+                                              ofItemAtPath: url.path)
+        let plan = changes.plan(for: [url.path])
+        guard case .resize(let resized, let size, let times) = plan.first, plan.count == 1 else {
+            Issue.record("expected one resize, got \(plan)"); return
+        }
+        #expect(resized === node)
+        #expect(size == node.size)
+        #expect(times.modified == 1_000_000)
+    }
+
+    @Test func fileReplacedByRenameIsRemovedAndReadded() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("doc.txt", bytes: 1_000)
+        let changes = await f.scan()
+        let node = try #require(changes.find(path: f.path("doc.txt")))
+        // Atomic save: write a temp file, rename it over the original (same size, new inode).
+        try f.file("doc.txt.tmp", bytes: 1_000)
+        #expect(rename(f.path("doc.txt.tmp"), f.path("doc.txt")) == 0)
+        var st = stat()
+        #expect(lstat(f.path("doc.txt"), &st) == 0)
+
+        let plan = changes.plan(for: [f.path("doc.txt.tmp"), f.path("doc.txt")])
+        #expect(plan.count == 2)
+        guard case .remove(let removed) = plan.first else { Issue.record("expected remove, got \(plan)"); return }
+        #expect(removed === node)
+        guard case .addFile(let parent, let entry) = plan.last else { Issue.record("expected addFile"); return }
+        #expect(parent === changes.root)
+        #expect(entry.name == "doc.txt")
+        #expect(entry.fileID == UInt64(st.st_ino))
+        #expect(entry.device == st.st_dev)
+    }
+
+    @Test func folderRecreatedUnderSameNameIsRemovedAndRescanned() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.file("dir/a.bin", bytes: 10_000)
+        let changes = await f.scan()
+        let node = try #require(changes.find(path: f.path("dir")))
+        try FileManager.default.moveItem(atPath: f.path("dir"), toPath: f.path("dir.bak"))
+        try FileManager.default.createDirectory(atPath: f.path("dir"), withIntermediateDirectories: false)
+
+        let plan = changes.plan(for: [f.path("dir"), f.path("dir.bak")])
+        var removed: [FileNode] = [], folders: [String] = []
+        for change in plan {
+            switch change {
+            case .remove(let n): removed.append(n)
+            case .addFolder(_, let path): folders.append(path)
+            default: Issue.record("unexpected \(change)")
+            }
+        }
+        #expect(removed.count == 1 && removed.first === node)
+        #expect(Set(folders) == [f.path("dir"), f.path("dir.bak")])
     }
 
     @Test func unchangedAndUnrelatedPathsPlanNothing() async throws {
