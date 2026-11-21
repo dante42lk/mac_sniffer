@@ -53,6 +53,7 @@ internal static class Program
             Require(cells.Where(cell => cell.Depth == 0).SelectMany((left, index) =>
                 cells.Where(cell => cell.Depth == 0).Skip(index + 1).Select(right => (left, right)))
                 .All(pair => !pair.left.Bounds.IntersectsWith(pair.right.Bounds)), "Sibling tiles do not overlap");
+            CheckLiveTreemap(fixture, bounds);
 
             if (args.Contains("--recycle"))
             {
@@ -70,6 +71,30 @@ internal static class Program
                 Directory.Delete(junction);
             Directory.Delete(fixture, recursive: true);
         }
+    }
+
+    private static void CheckLiveTreemap(string path, Rectangle bounds)
+    {
+        var root = new ScanNode("root", null, true, path) { Bytes = 1_000 };
+        var projects = new ScanNode("Projects", root, true) { Bytes = 750 };
+        var assets = new ScanNode("Assets", projects, true) { Bytes = 750 };
+        var frame = new ScanNode("frame.png", assets, false) { Bytes = 750 };
+        var notes = new ScanNode("notes.txt", root, false) { Bytes = 250 };
+        root.Children.AddRange([notes, projects]);
+        projects.Children.Add(assets);
+        assets.Children.Add(frame);
+
+        var progress = DiskScanner.CreateProgress(root, assets, assets.FullPath);
+        var cells = TreemapLayout.Build(progress.Overview, bounds, 3);
+        Require(cells.Single(cell => cell.Node.Name == "Projects") is { Expanded: true, Node.IsUpdating: true },
+            "Show and highlight an updating parent folder");
+        Require(cells.Single(cell => cell.Node.Name == "Assets") is { Expanded: true, Node.IsUpdating: true },
+            "Show and highlight an updating nested folder");
+        Require(cells.Any(cell => cell.Node.Name == "frame.png" && cell.Depth == 2) &&
+            cells.All(cell => cell.Node.IsDirectory || !cell.Node.IsUpdating), "Show nested files in live progress");
+        frame.Bytes = 950;
+        Require(cells.Single(cell => cell.Node.Name == "frame.png").Node.Bytes == 750,
+            "Progress uses copies of the worker's mutable nodes");
     }
 
     private static void Require(bool condition, string check)

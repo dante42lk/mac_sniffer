@@ -13,6 +13,7 @@ internal sealed class ScanNode(string name, ScanNode? parent, bool isDirectory, 
     public bool IsDirectory { get; } = isDirectory;
     public bool Skipped { get; set; }
     public bool Unreadable { get; set; }
+    public bool IsUpdating { get; init; }
     public long Bytes { get; set; }
     public long Files { get; set; }
     public long Issues { get; set; }
@@ -109,7 +110,7 @@ internal static class DiskScanner
 
                 if (report is not null && clock.ElapsedMilliseconds >= 250)
                 {
-                    report(new ScanProgress(Overview(root), current.Path));
+                    report(CreateProgress(root, current.Node, current.Path));
                     clock.Restart();
                 }
             }
@@ -158,18 +159,56 @@ internal static class DiskScanner
             item.Issues++;
     }
 
-    private static ScanNode Overview(ScanNode root)
+    internal static ScanProgress CreateProgress(ScanNode root, ScanNode activeFolder, string currentPath)
     {
-        var copy = Copy(root, null);
-        foreach (var child in root.Children.OrderByDescending(node => node.Bytes).Take(180))
-            copy.Children.Add(Copy(child, copy));
-        return copy;
+        const int maxDepth = 6;
+        const int maxNodes = 2400;
+        var activeBranch = new Dictionary<ScanNode, ScanNode?>();
+        for (ScanNode? folder = activeFolder, child = null; folder is not null; child = folder, folder = folder.Parent)
+            activeBranch.Add(folder, child);
 
-        static ScanNode Copy(ScanNode source, ScanNode? parent) =>
+        var overview = Copy(root, null);
+        var pending = new LinkedList<(ScanNode Source, ScanNode Copy, int Level)>();
+        pending.AddFirst((root, overview, 0));
+        int remaining = maxNodes - 1;
+        while (pending.First is { } first && remaining > 0)
+        {
+            pending.RemoveFirst();
+            var (source, copy, level) = first.Value;
+            if (level >= maxDepth || source.Children.Count == 0)
+                continue;
+
+            int limit = Math.Min(remaining, level == 0 ? 180 : 36);
+            bool updating = activeBranch.TryGetValue(source, out var activeChild);
+            // Completed directories are already sorted. Only the open branch needs a fresh ranking.
+            var children = updating
+                ? source.Children.Where(node => node != activeChild).OrderByDescending(node => node.Bytes)
+                    .Take(activeChild is null ? limit : limit - 1).ToList()
+                : source.Children.Take(limit).ToList();
+            if (activeChild is not null)
+            {
+                int index = children.FindIndex(node => node.Bytes < activeChild.Bytes);
+                children.Insert(index < 0 ? children.Count : index, activeChild);
+            }
+            foreach (var child in children)
+            {
+                var viewNode = Copy(child, copy);
+                copy.Children.Add(viewNode);
+                if (child == activeChild)
+                    pending.AddFirst((child, viewNode, level + 1));
+                else if (child.IsDirectory)
+                    pending.AddLast((child, viewNode, level + 1));
+            }
+            remaining -= children.Count;
+        }
+        return new ScanProgress(overview, currentPath);
+
+        ScanNode Copy(ScanNode source, ScanNode? parent) =>
             new(source.Name, parent, source.IsDirectory, parent is null ? source.FullPath : null)
             {
                 Bytes = source.Bytes, Files = source.Files, Issues = source.Issues,
-                Unreadable = source.Unreadable, Skipped = source.Skipped
+                Unreadable = source.Unreadable, Skipped = source.Skipped,
+                IsUpdating = parent is not null && activeBranch.ContainsKey(source)
             };
     }
 }

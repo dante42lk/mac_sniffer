@@ -74,10 +74,12 @@ internal static class TreemapLayout
 
                     var node = children[index];
                     bool expanded = depth + 1 < levels && node.Children.Count > 0 &&
-                        cell.Width >= 94 && cell.Height >= 68;
-                    cells.Add(new MapCell(node, cell, depth, expanded));
+                        cell.Width >= 64 && cell.Height >= 55;
+                    var tile = new MapCell(node, cell, depth, expanded);
+                    cells.Add(tile);
                     if (expanded)
-                        Place(node, new RectangleF(cell.X + 5, cell.Y + 29, cell.Width - 8, cell.Height - 32), depth + 1);
+                        Place(node, new RectangleF(cell.X + 5, cell.Y + tile.HeaderHeight,
+                            cell.Width - 8, cell.Height - tile.HeaderHeight - 3), depth + 1);
                 }
 
                 area = vertical
@@ -109,11 +111,16 @@ internal sealed class TreemapView : Control
     private ScanNode? root;
     private ScanNode? hovered;
     private ScanNode? selected;
+    private Point? pointer;
     private string filter = "";
     private int levels = 2;
     private bool scanning;
-    private readonly Font titleFont = new("Segoe UI Semibold", 9);
-    private readonly Font detailFont = new("Segoe UI", 8);
+    private bool hoverWasScanning;
+    private readonly Font[] titleFonts = [new("Segoe UI Semibold", 9), new("Segoe UI Semibold", 8),
+        new("Segoe UI Semibold", 7)];
+    private readonly Font[] detailFonts = [new("Segoe UI", 8), new("Segoe UI", 7)];
+    private const TextFormatFlags LabelFlags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
+        TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding;
 
     public event Action<ScanNode>? ZoomRequested;
     public event Action<ScanNode, Point>? MenuRequested;
@@ -136,7 +143,6 @@ internal sealed class TreemapView : Control
         if (root != node)
         {
             FocusTile(null);
-            Hover(null);
         }
         root = node;
         levels = depth;
@@ -144,6 +150,8 @@ internal sealed class TreemapView : Control
         scanning = isScanning;
         if (rebuild)
             Rebuild();
+        else
+            RefreshHover();
         Invalidate();
     }
 
@@ -153,7 +161,7 @@ internal sealed class TreemapView : Control
         cells = root is null ? [] : TreemapLayout.Build(root, area, levels);
         if (selected is not null && !cells.Any(cell => cell.Node == selected))
             FocusTile(null);
-        Hover(null);
+        RefreshHover();
     }
 
     protected override void OnResize(EventArgs e)
@@ -186,10 +194,21 @@ internal sealed class TreemapView : Control
                 DrawTile(e.Graphics, cell);
         }
 
-        foreach (var cell in cells.Where(cell => cell.Node == hovered || cell.Node == selected))
+        foreach (var cell in cells)
         {
+            bool selectedTile = cell.Node == selected;
+            bool hoveredTile = cell.Node == hovered;
+            if (!e.ClipRectangle.IntersectsWith(cell.Bounds) || !(selectedTile || hoveredTile || cell.Node.IsUpdating))
+                continue;
+
+            Color color = selectedTile ? Rgb(0xFFE2A7) : hoveredTile ? Rgb(0xFFF5E4) : Rgb(0xFFC078);
             using var outline = PaneShape(cell.Bounds, 1.5f);
-            using var pen = new Pen(cell.Node == selected ? Rgb(0xFFE2A7) : Color.White, 2);
+            if (cell.Node.IsDirectory && (hoveredTile || cell.Node.IsUpdating))
+            {
+                using var halo = new Pen(Color.FromArgb(108, color), 4);
+                e.Graphics.DrawPath(halo, outline);
+            }
+            using var pen = new Pen(color, 2);
             e.Graphics.DrawPath(pen, outline);
         }
     }
@@ -213,6 +232,16 @@ internal sealed class TreemapView : Control
         using var fill = new LinearGradientBrush(bounds, Color.Black, Color.Black, 45, true)
             { InterpolationColors = colors };
         graphics.FillPath(fill, pane);
+        if (node.IsDirectory && (node == hovered || node.IsUpdating))
+        {
+            var strip = cell.Expanded ? new Rectangle(bounds.X, bounds.Y, bounds.Width, cell.HeaderHeight) : bounds;
+            using var glow = new LinearGradientBrush(strip, Color.FromArgb(node == hovered ? 75 : 50, Rgb(0xFFE0AC)),
+                Color.FromArgb(0, Rgb(0xFFE0AC)), LinearGradientMode.Vertical);
+            var state = graphics.Save();
+            graphics.SetClip(strip, CombineMode.Intersect);
+            graphics.FillPath(glow, pane);
+            graphics.Restore(state);
+        }
         if (unavailable)
         {
             using var hatch = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(dim ? 18 : 36, Color.White),
@@ -263,30 +292,62 @@ internal sealed class TreemapView : Control
 
     private void DrawLabel(Graphics graphics, MapCell cell, Color foreground)
     {
-        if (cell.Bounds.Width < 28 || cell.HeaderHeight < 18)
+        if (cell.Bounds.Width < 20 || cell.HeaderHeight < 17)
             return;
-        const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
-            TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
-        var label = new Rectangle(cell.Bounds.X + 7, cell.Bounds.Y + 2, cell.Bounds.Width - 14,
-            Math.Min(23, cell.HeaderHeight - 4));
+        int padding = cell.Bounds.Width >= 44 ? 7 : 4;
+        var label = new Rectangle(cell.Bounds.X + padding, cell.Bounds.Y + 2,
+            cell.Bounds.Width - 2 * padding, Math.Min(23, cell.HeaderHeight - 4));
         string size = cell.Node.Unreadable ? "Unreadable" : cell.Node.Skipped ? "Skipped" :
             ScanNode.FormatSize(cell.Node.Bytes);
-        if (cell.Expanded && label.Width >= 132)
+        if (cell.Expanded)
         {
-            int sizeWidth = TextRenderer.MeasureText(graphics, size, detailFont).Width + 8;
-            TextRenderer.DrawText(graphics, size, detailFont,
-                new Rectangle(label.Right - sizeWidth, label.Y, sizeWidth, label.Height),
-                foreground, flags | TextFormatFlags.Right);
-            label.Width -= sizeWidth;
+            // Give the name most of the header. Drop the size when even its smallest font won't fit.
+            var sizeFont = FindFont(graphics, size, detailFonts, label.Width / 3, label.Height);
+            if (sizeFont is not null)
+            {
+                int width = MeasureLabel(graphics, size, sizeFont).Width;
+                TextRenderer.DrawText(graphics, size, sizeFont,
+                    new Rectangle(label.Right - width, label.Y, width, label.Height),
+                    foreground, LabelFlags | TextFormatFlags.Right);
+                label.Width -= width + 6;
+            }
         }
-        TextRenderer.DrawText(graphics, cell.Node.Name, titleFont, label, foreground, flags);
-        if (!cell.Expanded && cell.Bounds.Height >= 46)
+        DrawFittedLabel(graphics, cell.Node.Name, titleFonts, label, foreground, ellipsize: true);
+        if (!cell.Expanded && cell.Bounds.Height >= 44)
         {
             label.Y += 23;
             label.Height = Math.Min(label.Height, cell.Bounds.Bottom - label.Y - 2);
-            TextRenderer.DrawText(graphics, size, detailFont, label, foreground, flags);
+            DrawFittedLabel(graphics, size, detailFonts, label, foreground, ellipsize: false);
         }
     }
+
+    private static void DrawFittedLabel(Graphics graphics, string text, Font[] fonts, Rectangle bounds,
+        Color color, bool ellipsize)
+    {
+        var font = FindFont(graphics, text, fonts, bounds.Width, bounds.Height);
+        if (font is null && ellipsize)
+        {
+            var minimum = MeasureLabel(graphics, "M…", fonts[^1]);
+            if (minimum.Width <= bounds.Width && minimum.Height <= bounds.Height)
+                font = fonts[^1];
+        }
+        if (font is not null)
+            TextRenderer.DrawText(graphics, text, font, bounds, color, LabelFlags);
+    }
+
+    private static Font? FindFont(Graphics graphics, string text, Font[] fonts, int width, int height)
+    {
+        foreach (var font in fonts)
+        {
+            var size = MeasureLabel(graphics, text, font);
+            if (size.Width <= width && size.Height <= height)
+                return font;
+        }
+        return null;
+    }
+
+    private static Size MeasureLabel(Graphics graphics, string text, Font font) =>
+        TextRenderer.MeasureText(graphics, text, font, Size.Empty, LabelFlags & ~TextFormatFlags.EndEllipsis);
 
     private ScanNode? Hit(Point point) => cells.LastOrDefault(cell => cell.Bounds.Contains(point))?.Node;
 
@@ -296,12 +357,14 @@ internal sealed class TreemapView : Control
         (node.Skipped ? "\nLink, mount point, or cloud placeholder skipped" : "") +
         (node.Issues > 0 ? $"\n{node.Issues:N0} unreadable" : "");
 
-    private void Hover(ScanNode? node)
+    private void RefreshHover()
     {
-        if (hovered == node)
+        var node = pointer is { } point ? Hit(point) : null;
+        if (hovered == node && hoverWasScanning == scanning)
             return;
         hovered = node;
-        tooltip.SetToolTip(this, node is null ? null : Describe(node));
+        hoverWasScanning = scanning;
+        tooltip.SetToolTip(this, scanning || node is null ? null : Describe(node));
         Invalidate();
     }
 
@@ -314,8 +377,17 @@ internal sealed class TreemapView : Control
         Invalidate();
     }
 
-    protected override void OnMouseMove(MouseEventArgs e) => Hover(scanning ? null : Hit(e.Location));
-    protected override void OnMouseLeave(EventArgs e) => Hover(null);
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        pointer = e.Location;
+        RefreshHover();
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        pointer = null;
+        RefreshHover();
+    }
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
@@ -366,8 +438,10 @@ internal sealed class TreemapView : Control
         if (disposing)
         {
             tooltip.Dispose();
-            titleFont.Dispose();
-            detailFont.Dispose();
+            foreach (var font in titleFonts)
+                font.Dispose();
+            foreach (var font in detailFonts)
+                font.Dispose();
         }
         base.Dispose(disposing);
     }
