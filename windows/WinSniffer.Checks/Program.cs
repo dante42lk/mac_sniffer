@@ -9,6 +9,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        UiText.SetLanguage("en");
         string fixture = Directory.CreateTempSubdirectory("WinSniffer-").FullName;
         string junction = Path.Combine(fixture, "junction");
         try
@@ -71,6 +72,7 @@ internal static class Program
             CheckLiveTreemap(fixture, bounds);
             CheckIncrementalChanges(fixture);
             CheckWideFolder(fixture);
+            CheckLocalizedText(fixture);
 
             if (args.Contains("--recycle"))
             {
@@ -174,6 +176,11 @@ internal static class Program
         frame.Bytes = 950;
         Require(cells.Single(cell => cell.Node.Name == "frame.png").Node.Bytes == 750,
             "Progress uses copies of the worker's mutable nodes");
+        var focused = DiskScanner.CreateProgress(root, assets, assets.FullPath, assets, completed: 2, discovered: 5);
+        Require(focused.Overview.FullPath == assets.FullPath && focused.Overview.Parent?.FullPath == projects.FullPath &&
+            focused.Overview.Children.Single().Name == "frame.png", "Focused scan retains breadcrumbs and local children");
+        Require(focused.EstimatedPercent == 40 && (focused with { CompletedFolders = 5 }).EstimatedPercent == 99,
+            "Live estimate leaves 100 percent for completed scans");
     }
 
     private static void CheckWideFolder(string path)
@@ -199,6 +206,24 @@ internal static class Program
             "The wide-folder index reflects additions before sorting");
         tree.SortChanges();
         Require(root.Children[0] == replacement, "Batch sorting keeps the largest entries first");
+    }
+
+    private static void CheckLocalizedText(string path)
+    {
+        try
+        {
+            UiText.SetLanguage("ru");
+            var node = new ScanNode("sample", null, true, path) { Files = 22 };
+            Require(UiText.T("Open folder") == "Открыть папку" && UiText.T("Unhandled text") == "Unhandled text",
+                "Russian translations fall back for untranslated text");
+            Require(TreemapView.Describe(node).Contains("22 файла", StringComparison.Ordinal) &&
+                UiText.Unit(11, "file") == "11 файлов", "Russian count forms in tooltip text");
+            Require(ScanNode.FormatSize(1536) == "1,5 KiB", "Localized decimal separator");
+        }
+        finally
+        {
+            UiText.SetLanguage("en");
+        }
     }
 
     private static void Require(bool condition, string check)

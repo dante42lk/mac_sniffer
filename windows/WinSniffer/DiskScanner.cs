@@ -37,11 +37,17 @@ internal sealed class ScanNode(string name, ScanNode? parent, bool isDirectory, 
             value /= 1024;
             unit++;
         }
-        return unit == 0 ? $"{bytes:N0} B" : $"{value:0.#} {SizeUnits[unit]}";
+        return unit == 0 ? string.Create(UiText.Culture, $"{bytes:N0} B")
+            : string.Create(UiText.Culture, $"{value:0.#} {SizeUnits[unit]}");
     }
 }
 
-internal record ScanProgress(ScanNode Overview, string CurrentPath);
+internal record ScanProgress(ScanNode Overview, string CurrentPath, long CompletedFolders, long DiscoveredFolders)
+{
+    public string? RequestedFolder { get; init; }
+    public int EstimatedPercent => DiscoveredFolders == 0 ? 0 :
+        Math.Min(99, (int)(CompletedFolders * 100.0 / DiscoveredFolders));
+}
 internal record ScanResult(ScanNode Root, bool Stopped, Dictionary<NativeFiles.FileIdentity, List<ScanNode>> Links);
 
 internal static class DiskScanner
@@ -62,7 +68,7 @@ internal static class DiskScanner
     };
 
     public static ScanResult Scan(string path, CancellationToken cancellation, Action<ScanProgress>? report = null,
-        FileTimes rootTimes = default)
+        FileTimes rootTimes = default, Func<string?>? requestedFolder = null)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var root = new ScanNode(Path.GetFileName(path) is { Length: > 0 } name ? name : path, null, true, path)
@@ -73,6 +79,8 @@ internal static class DiskScanner
 
         var frames = new Stack<DirectoryFrame>();
         var clock = Stopwatch.StartNew();
+        long discovered = 0, completed = 0;
+        ScanNode? focused = null;
         bool fullVolume = path == Path.GetPathRoot(path);
         Open(root, path);
 
@@ -95,6 +103,8 @@ internal static class DiskScanner
                 {
                     frames.Pop().Dispose();
                     Sort(current.Node);
+                    completed++;
+                    Report(current);
                     continue;
                 }
 
@@ -113,11 +123,7 @@ internal static class DiskScanner
                     ReadFile(node, Path.Join(current.MetadataPath, node.Name), found.Attributes, links);
                 }
 
-                if (report is not null && clock.ElapsedMilliseconds >= 250)
-                {
-                    report(CreateProgress(root, current.Node, current.Path));
-                    clock.Restart();
-                }
+                Report(current);
             }
         }
         finally
@@ -131,14 +137,30 @@ internal static class DiskScanner
 
         return new ScanResult(root, cancellation.IsCancellationRequested, links);
 
+        void Report(DirectoryFrame frame)
+        {
+            if (report is null || clock.ElapsedMilliseconds < 250)
+                return;
+            string? requested = requestedFolder?.Invoke();
+            if (requested is null)
+                focused = root;
+            else if (focused?.FullPath != requested)
+                focused = FindDirectory(root, requested);
+            report(CreateProgress(root, frame.Node, frame.Path, focused, completed, discovered)
+                with { RequestedFolder = requested });
+            clock.Restart();
+        }
+
         void Open(ScanNode node, string directory)
         {
+            discovered++;
             try
             {
                 var attributes = File.GetAttributes(directory);
                 if (attributes.HasFlag(FileAttributes.ReparsePoint))
                 {
                     node.Skipped = true;
+                    completed++;
                     return;
                 }
                 frames.Push(new DirectoryFrame(node, directory, new FileSystemEnumerable<Entry>(directory,
@@ -150,6 +172,7 @@ internal static class DiskScanner
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 MarkUnreadable(node);
+                completed++;
             }
         }
     }
@@ -221,7 +244,24 @@ internal static class DiskScanner
             item.Issues++;
     }
 
-    internal static ScanProgress CreateProgress(ScanNode root, ScanNode activeFolder, string currentPath)
+    internal static ScanNode FindDirectory(ScanNode root, string path)
+    {
+        var folder = root;
+        string relative = Path.GetRelativePath(root.FullPath, path);
+        if (Path.IsPathRooted(relative) || relative == ".")
+            return folder;
+        foreach (string name in relative.Split(Path.DirectorySeparatorChar))
+        {
+            if (folder.Children.Find(child => child.IsDirectory && !child.Skipped &&
+                child.Name.Equals(name, StringComparison.Ordinal)) is not { } child)
+                break;
+            folder = child;
+        }
+        return folder;
+    }
+
+    internal static ScanProgress CreateProgress(ScanNode root, ScanNode activeFolder, string currentPath,
+        ScanNode? focused = null, long completed = 0, long discovered = 0)
     {
         const int maxDepth = 6;
         const int maxNodes = 2400;
@@ -229,9 +269,16 @@ internal static class DiskScanner
         for (ScanNode? folder = activeFolder, child = null; folder is not null; child = folder, folder = folder.Parent)
             activeBranch.Add(folder, child);
 
-        var overview = Copy(root, null);
+        var viewRoot = focused ?? root;
+        var ancestors = new Stack<ScanNode>();
+        for (var ancestor = viewRoot.Parent; ancestor is not null; ancestor = ancestor.Parent)
+            ancestors.Push(ancestor);
+        ScanNode? parentCopy = null;
+        while (ancestors.TryPop(out var ancestor))
+            parentCopy = Copy(ancestor, parentCopy);
+        var overview = Copy(viewRoot, parentCopy);
         var pending = new LinkedList<(ScanNode Source, ScanNode Copy, int Level)>();
-        pending.AddFirst((root, overview, 0));
+        pending.AddFirst((viewRoot, overview, 0));
         int remaining = maxNodes - 1;
         while (pending.First is { } first && remaining > 0)
         {
@@ -262,7 +309,7 @@ internal static class DiskScanner
             }
             remaining -= children.Count;
         }
-        return new ScanProgress(overview, currentPath);
+        return new ScanProgress(overview, currentPath, completed, discovered);
 
         ScanNode Copy(ScanNode source, ScanNode? parent) =>
             new(source.Name, parent, source.IsDirectory, parent is null ? source.FullPath : null)

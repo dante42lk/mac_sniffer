@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 
 namespace WinSniffer;
 
@@ -8,6 +9,14 @@ internal static class ShellActions
     private static readonly Guid TransferHandler = new("D5E346A1-F753-4932-B403-4574800E2498");
     private static readonly Guid ShellItemId = typeof(IShellItem).GUID;
     private static readonly Guid TransferSourceId = typeof(ITransferSource).GUID;
+
+    public static void OpenFile(string path)
+    {
+        var attributes = File.GetAttributes(path);
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new IOException("The item changed since it was scanned. Rescan and try again.");
+        using var process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, Verb = "open" });
+    }
 
     public static NativeFiles.FileIdentity RecycleIdentity(string path, bool directory)
     {

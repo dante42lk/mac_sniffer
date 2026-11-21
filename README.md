@@ -7,7 +7,9 @@ Explore disk usage as a treemap. Scan a folder or drive, then zoom into the larg
 Download the portable ZIP for your Windows 11 PC from the [WinSniffer release](https://github.com/dante42lk/mac_sniffer/releases/latest). Choose x64 for Intel or AMD, or ARM64 for Windows on Arm. Extract the ZIP and run `WinSniffer.exe`. The executable bundles the .NET desktop runtime and is unsigned.
 
 - Pick **Open folder** or **Scan drive**. The overview and counters update during the scan. **Stop** keeps the results collected so far.
+- The status bar shows an estimated percentage based on folders discovered so far. Use the **Language** menu for English, Russian, or Windows language detection.
 - Double-click a folder to zoom. Use **Back**, **Forward**, **Up**, or the breadcrumb buttons to navigate. The name field highlights matching tiles, and **Depth** controls how many folder levels show at once.
+- Double-click a file to open it in its associated Windows app. Navigation, opening, and previewing work during a scan. Recycling becomes available after the scan finishes or stops.
 - Right-click a tile to show it in Explorer, copy its path, view its details or a text preview, or move it to the Recycle Bin. Recycling requires confirmation and removes the tile in place. Restoring from the Recycle Bin brings the tile back automatically under watched folders. The Recycle Bin action is available on supported local fixed drives.
 - Sizes use allocated file bytes. Hard-linked content contributes its size once per scan. Links, junctions, mount points, and other reparse points are skipped. Unreadable entries are counted and marked on the map when they fit. Very small tiles can be omitted at the current zoom level.
 
