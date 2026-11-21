@@ -108,7 +108,8 @@ internal sealed class TreemapView : Control
     private static readonly ColorBlend UpdateGlow = GlowGradient(0xFFC475, 16, 48, 22);
     private static readonly Color PaleInk = Rgb(0xFFF9F0);
     private static readonly Color SandInk = Rgb(0x2B211B);
-    private readonly ToolTip tooltip = new() { InitialDelay = 350, AutoPopDelay = 19000 };
+    private readonly ToolTip tooltip = new();
+    private readonly System.Windows.Forms.Timer tooltipTimer = new() { Interval = 350 };
     private List<MapCell> cells = [];
     private ScanNode? root;
     private ScanNode? hovered;
@@ -117,7 +118,7 @@ internal sealed class TreemapView : Control
     private string filter = "";
     private int levels = 2;
     private bool scanning;
-    private bool hoverWasScanning;
+    private bool tooltipShown;
     private readonly Font[] titleFonts = [new("Segoe UI Semibold", 9), new("Segoe UI Semibold", 8),
         new("Segoe UI Semibold", 7)];
     private readonly Font[] detailFonts = [new("Segoe UI", 8), new("Segoe UI", 7)];
@@ -137,6 +138,7 @@ internal sealed class TreemapView : Control
         TabStop = true;
         AccessibleName = "Disk usage treemap";
         AccessibleDescription = "Use the arrow keys to select a tile, Enter to open a folder, and Shift+F10 for actions.";
+        tooltipTimer.Tick += (_, _) => ShowIdleTooltip();
     }
 
     public void Display(ScanNode? node, int depth, string query, bool isScanning)
@@ -401,19 +403,45 @@ internal sealed class TreemapView : Control
             Unit(count, name) + (remainder > 0 ? " " + Unit(remainder, next) : "");
     }
 
-    private void RefreshHover()
+    private void RefreshHover(bool moved = false)
     {
         var node = pointer is { } point ? Hit(point) : null;
-        if (hovered == node && hoverWasScanning == scanning)
+        bool changed = hovered != node;
+        if (!changed && !moved)
             return;
-        // Re-registering the same live tooltip every scan tick would continually restart its delay.
-        bool sameLiveItem = scanning && hoverWasScanning && node is not null && hovered is not null &&
+
+        // Live snapshots replace the nodes even when the cursor is still over the same path.
+        bool sameItem = changed && !moved && node is not null && hovered is not null &&
             string.Equals(node.FullPath, hovered.FullPath, StringComparison.Ordinal);
         hovered = node;
-        hoverWasScanning = scanning;
-        if (!sameLiveItem)
-            tooltip.SetToolTip(this, node is null ? null : DescribeHover(node, DateTime.UtcNow));
-        Invalidate();
+        if (!sameItem)
+        {
+            DismissTooltip();
+            if (node is not null)
+                tooltipTimer.Start();
+        }
+        if (changed)
+            Invalidate();
+    }
+
+    private void ShowIdleTooltip()
+    {
+        tooltipTimer.Stop();
+        if (hovered is not { } node || pointer is not { } point || !Visible || !IsHandleCreated ||
+            PointToClient(MousePosition) != point || MouseButtons != MouseButtons.None)
+            return;
+
+        var offset = new Size(12, Math.Max(16, Cursor.Size.Height / 2));
+        tooltip.Show(DescribeHover(node, DateTime.UtcNow), this, point + offset, 19000);
+        tooltipShown = true;
+    }
+
+    private void DismissTooltip()
+    {
+        tooltipTimer.Stop();
+        if (tooltipShown && IsHandleCreated)
+            tooltip.Hide(this);
+        tooltipShown = false;
     }
 
     private void FocusTile(ScanNode? node)
@@ -427,18 +455,21 @@ internal sealed class TreemapView : Control
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (pointer == e.Location)
+            return;
         pointer = e.Location;
-        RefreshHover();
+        RefreshHover(moved: true);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         pointer = null;
-        RefreshHover();
+        RefreshHover(moved: true);
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        DismissTooltip();
         Focus();
         if (scanning)
             return;
@@ -476,6 +507,7 @@ internal sealed class TreemapView : Control
         }
         else if ((e.KeyCode == Keys.Apps || e.Shift && e.KeyCode == Keys.F10) && index >= 0)
         {
+            DismissTooltip();
             MenuRequested?.Invoke(cells[index].Node, cells[index].Bounds.Location);
             e.Handled = true;
         }
@@ -485,6 +517,7 @@ internal sealed class TreemapView : Control
     {
         if (disposing)
         {
+            tooltipTimer.Dispose();
             tooltip.Dispose();
             foreach (var font in titleFonts)
                 font.Dispose();
