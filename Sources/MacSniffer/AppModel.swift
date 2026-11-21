@@ -150,6 +150,15 @@ enum FullDiskAccessBannerKind: Equatable {
         return chain.reversed()
     }
 
+    private var launchScanHandled = false
+
+    /// Starts the scan named on the command line, once per launch.
+    func startLaunchScanIfNeeded(arguments: [String]) {
+        guard !launchScanHandled else { return }
+        launchScanHandled = true
+        if let url = LaunchArguments.scanPath(from: arguments) { startScan(url) }
+    }
+
     func startScan(_ url: URL) {
         cancelRunningScan()
         stopWatching()

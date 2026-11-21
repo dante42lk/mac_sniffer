@@ -8,6 +8,7 @@ func formatBytes(_ bytes: Int64) -> String {
 
 struct ContentView: View {
     @Bindable var model: AppModel
+    @State private var dropTargeted = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,6 +41,18 @@ struct ContentView: View {
         } message: {
             Text(model.lastError ?? "")
         }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 3)
+                    .background(Color.accentColor.opacity(0.08)).padding(2).allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let target = LaunchArguments.dropTarget(from: urls) else { return false }
+            model.startScan(target)
+            return true
+        } isTargeted: { dropTargeted = $0 }
+        .task { model.startLaunchScanIfNeeded(arguments: Array(CommandLine.arguments.dropFirst())) }
         .navigationTitle(model.root.map { "MacSniffer — \($0.name)" } ?? "MacSniffer")
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -52,9 +65,16 @@ struct ContentView: View {
             }
             ToolbarItemGroup {
                 Button { chooseFolder(model) } label: { Label("Choose Folder…", systemImage: "folder") }
-                Button { model.startScan(URL(fileURLWithPath: "/")) } label: {
+                Menu {
+                    ForEach(VolumeList.shared.entries) { volume in
+                        Button(volume.title) { model.startScan(volume.scanURL) }
+                    }
+                } label: {
                     Label("Scan Disk", systemImage: "internaldrive")
+                } primaryAction: {
+                    model.startScan(URL(fileURLWithPath: "/"))
                 }
+                .help("Scan the startup disk, or pick a volume")
                 Button { model.startScan(FileManager.default.homeDirectoryForCurrentUser) } label: {
                     Label("Home", systemImage: "house")
                 }

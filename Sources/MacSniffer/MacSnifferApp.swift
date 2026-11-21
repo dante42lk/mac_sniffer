@@ -32,6 +32,11 @@ struct MacSnifferApp: App {
             CommandGroup(after: .newItem) {
                 Button("Choose Folder\u{2026}") { chooseFolder(model) }
                     .keyboardShortcut("o", modifiers: .command)
+                Menu("Scan Volume") {
+                    ForEach(VolumeList.shared.entries) { volume in
+                        Button(volume.title) { model.startScan(volume.scanURL) }
+                    }
+                }
                 Button("Rescan") { model.rescan() }
                     .keyboardShortcut("r", modifiers: .command).disabled(model.root == nil)
             }

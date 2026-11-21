@@ -23,4 +23,11 @@ The packaging script writes both Windows ZIPs and their SHA-256 checksums to `di
 
 ## macOS
 
-The Swift app is under `Sources/MacSniffer`. Use `swift test` to run its tests and `./scripts/bundle.sh` on macOS to build the app bundle.
+The Swift app is under `Sources/MacSniffer`.
+
+- Pick **Choose Folder**, **Scan Disk**, or **Home**. The **Scan Disk** menu and **File > Scan Volume** list mounted volumes. Or run `MacSniffer <path>`, or drop a folder onto the window. **Stop** (Esc) keeps the results collected so far.
+- Double-click a folder to zoom, or select it with the arrow keys and press Return. Use **Back**, **Forward**, **Up**, or the breadcrumbs to navigate. The filter field dims nonmatching tiles, and **More Detail** and **Less Detail** change how many folder levels show.
+- Rest the pointer on a tile for its path, size, counts, and ages. Right-click for Finder, Quick Look (Space), copying the path, or moving to the Trash after confirmation.
+- After a scan, file changes under the scanned folders are followed live. **Rescan** (Cmd+R) returns to the folder you were viewing.
+
+Use `swift test` to run its tests and `./scripts/bundle.sh` on macOS to build the app bundle.
