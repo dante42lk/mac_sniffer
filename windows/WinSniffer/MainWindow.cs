@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 namespace WinSniffer;
@@ -34,6 +35,8 @@ internal sealed class MainWindow : Form
     private readonly Label summary = Label(dock: DockStyle.Fill);
     private readonly Label free = Label(dock: DockStyle.Fill);
     private readonly Label activity = Label(dock: DockStyle.Fill);
+    private readonly ContextMenuStrip driveMenu = new();
+    private readonly ContextMenuStrip itemMenu = new();
     private readonly ToolTip tips = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 175 };
     private readonly List<ScanNode> history = [];
@@ -119,7 +122,7 @@ internal sealed class MainWindow : Form
         Controls.Add(body);
 
         open.Click += (_, _) => PickFolder();
-        drive.Click += (_, _) => PickDrive();
+        drive.Click += (_, _) => WithError(PickDrive);
         refresh.Click += (_, _) => Rescan();
         stop.Click += (_, _) => RequestStop();
         back.Click += (_, _) => Travel(historyIndex - 1);
@@ -189,14 +192,19 @@ internal sealed class MainWindow : Form
 
     private void PickDrive()
     {
-        var menu = new ContextMenuStrip();
-        foreach (var volume in DriveInfo.GetDrives())
+        if (driveMenu.Visible)
+            return;
+
+        var volumes = DriveInfo.GetDrives();
+        ClearMenuItems(driveMenu);
+        foreach (var volume in volumes)
         {
             string path = volume.Name;
-            menu.Items.Add(path, null, (_, _) => StartScan(path));
+            driveMenu.Items.Add(path, null, (_, _) => StartScan(path));
         }
-        menu.Closed += (_, _) => menu.Dispose();
-        menu.Show(drive, new Point(0, drive.Height));
+        if (volumes.Length == 0)
+            driveMenu.Items.Add("No drives available").Enabled = false;
+        driveMenu.Show(drive, new Point(0, drive.Height));
     }
 
     private async void StartScan(string path, string? focusPath = null)
@@ -231,7 +239,7 @@ internal sealed class MainWindow : Form
                 foreach (var segment in relative.Split(Path.DirectorySeparatorChar))
                 {
                     var child = current.Children.Find(node => node.IsDirectory && !node.Skipped &&
-                        string.Equals(node.Name, segment, StringComparison.OrdinalIgnoreCase));
+                        string.Equals(node.Name, segment, StringComparison.Ordinal));
                     if (child is null)
                         break;
                     current = child;
@@ -372,22 +380,29 @@ internal sealed class MainWindow : Form
 
     private void ShowActions(ScanNode node, Point point)
     {
-        if (cancellation is not null)
+        if (cancellation is not null || itemMenu.Visible)
             return;
-        var menu = new ContextMenuStrip();
+
+        ClearMenuItems(itemMenu);
         if (node.IsDirectory && !node.Skipped)
-            menu.Items.Add("Open in treemap", null, (_, _) => Zoom(node));
-        menu.Items.Add("Show in File Explorer", null, (_, _) => WithError(() => ShellActions.Reveal(node.FullPath)));
-        menu.Items.Add("Preview", null, (_, _) => Preview(node));
-        menu.Items.Add("Copy path", null, (_, _) => WithError(() => Clipboard.SetText(node.FullPath)));
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Move to Recycle Bin…", null, (_, _) => Recycle(node)).Enabled = !node.Skipped;
-        menu.Closed += (_, _) => menu.Dispose();
-        menu.Show(map, point);
+            itemMenu.Items.Add("Open in treemap", null, (_, _) => Zoom(node));
+        itemMenu.Items.Add("Show in File Explorer", null, (_, _) => WithError(() => ShellActions.Reveal(node.FullPath)));
+        itemMenu.Items.Add("Preview", null, (_, _) => Preview(node));
+        itemMenu.Items.Add("Copy path", null, (_, _) => WithError(() => Clipboard.SetText(node.FullPath)));
+        itemMenu.Items.Add(new ToolStripSeparator());
+        itemMenu.Items.Add("Move to Recycle Bin…", null, (_, _) => Recycle(node)).Enabled = !node.Skipped;
+        itemMenu.Show(map, point);
+    }
+
+    private static void ClearMenuItems(ContextMenuStrip menu)
+    {
+        while (menu.Items.Count > 0)
+            menu.Items[0].Dispose();
     }
 
     private void Preview(ScanNode node)
     {
+        using var font = new Font("Consolas", 11);
         using var dialog = new Form
         {
             Text = $"Preview · {node.Name}", ClientSize = new Size(650, 420),
@@ -396,7 +411,7 @@ internal sealed class MainWindow : Form
         var text = new TextBox
         {
             Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false,
-            Font = new Font("Consolas", 11),
+            Font = font,
             Text = TreemapView.Describe(node).Replace("\n", Environment.NewLine)
         };
         dialog.Controls.Add(text);
@@ -451,7 +466,7 @@ internal sealed class MainWindow : Form
     private void WithError(Action action)
     {
         try { action(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or ArgumentException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or ArgumentException or Win32Exception)
         {
             MessageBox.Show(this, error.Message, "WinSniffer", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
@@ -483,6 +498,9 @@ internal sealed class MainWindow : Form
         {
             timer.Dispose();
             tips.Dispose();
+            // WinForms still uses the menus after their Closed event has returned.
+            driveMenu.Dispose();
+            itemMenu.Dispose();
         }
         base.Dispose(disposing);
     }

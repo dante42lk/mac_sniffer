@@ -43,6 +43,8 @@ internal static class Program
             Require(DiskScanner.Scan(Path.Combine(fixture, "missing"), CancellationToken.None).Root.Unreadable,
                 "Mark an unavailable root");
             Require(DiskScanner.Scan(fixture, new CancellationToken(true)).Stopped, "Cancellation returns partial result");
+            var cancelled = DiskScanner.Scan(Path.Combine(fixture, "missing"), new CancellationToken(true));
+            Require(cancelled.Stopped && cancelled.Root.Issues == 0, "Pre-cancelled scan does not access the root");
 
             var bounds = new Rectangle(20, 30, 700, 440);
             var cells = TreemapLayout.Build(root, bounds, 3);

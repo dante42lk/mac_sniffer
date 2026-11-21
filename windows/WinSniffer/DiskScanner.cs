@@ -55,6 +55,9 @@ internal static class DiskScanner
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var root = new ScanNode(Path.GetFileName(path) is { Length: > 0 } name ? name : path, null, true, path);
+        if (cancellation.IsCancellationRequested)
+            return new ScanResult(root, Stopped: true);
+
         var seen = new HashSet<NativeFiles.FileIdentity>();
         var frames = new Stack<DirectoryFrame>();
         var clock = Stopwatch.StartNew();

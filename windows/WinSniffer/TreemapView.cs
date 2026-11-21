@@ -97,6 +97,13 @@ internal static class TreemapLayout
 
 internal sealed class TreemapView : Control
 {
+    private static readonly ColorBlend Sand = Gradient(0xEFD6B2, 0xD3B38F, 0xA68667);
+    private static readonly ColorBlend Slate = Gradient(0x637292, 0x515C7F, 0x3B3C59);
+    private static readonly ColorBlend Frame = Gradient(0x57473E, 0x443933, 0x2D2B33);
+    private static readonly ColorBlend Unavailable = Gradient(0x655B74, 0x50465F, 0x373144);
+    private static readonly ColorBlend Dimmed = Gradient(0x3E4651, 0x313945, 0x272C36);
+    private static readonly Color PaleInk = Rgb(0xFFF9F0);
+    private static readonly Color SandInk = Rgb(0x2B211B);
     private readonly ToolTip tooltip = new() { InitialDelay = 350, AutoPopDelay = 19000 };
     private List<MapCell> cells = [];
     private ScanNode? root;
@@ -111,7 +118,7 @@ internal sealed class TreemapView : Control
     public event Action<ScanNode>? ZoomRequested;
     public event Action<ScanNode, Point>? MenuRequested;
     public event Action<ScanNode?>? SelectionChanged;
-    public static readonly Color Surface = Color.FromArgb(22, 27, 36);
+    public static readonly Color Surface = Rgb(0x191B23);
 
     public TreemapView()
     {
@@ -172,41 +179,96 @@ internal sealed class TreemapView : Control
             return;
         }
 
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         foreach (var cell in cells)
         {
-            bool dim = filter.Length > 0 && !cell.Node.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
-            Color fill = dim ? Color.FromArgb(39, 48, 61)
-                : cell.Node.Unreadable || cell.Node.Skipped ? Color.FromArgb(92, 77, 103)
-                : cell.Node.IsDirectory ? Color.FromArgb(140 - cell.Depth * 9, 86 - cell.Depth * 5, 56)
-                : Color.FromArgb(47, 91 - cell.Depth * 5, 130 - cell.Depth * 6);
-            using var brush = new SolidBrush(fill);
-            e.Graphics.FillRectangle(brush, cell.Bounds);
-            if (cell.Node.Unreadable || cell.Node.Skipped)
-            {
-                using var pattern = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(30, Color.White),
-                    Color.Transparent);
-                e.Graphics.FillRectangle(pattern, cell.Bounds);
-            }
-            DrawLabel(e.Graphics, cell, dim);
+            if (e.ClipRectangle.IntersectsWith(cell.Bounds))
+                DrawTile(e.Graphics, cell);
         }
 
         foreach (var cell in cells.Where(cell => cell.Node == hovered || cell.Node == selected))
         {
-            using var pen = new Pen(cell.Node == selected ? Color.FromArgb(253, 211, 138) : Color.White, 2)
-                { Alignment = PenAlignment.Inset };
-            e.Graphics.DrawRectangle(pen, cell.Bounds);
+            using var outline = PaneShape(cell.Bounds, 1.5f);
+            using var pen = new Pen(cell.Node == selected ? Rgb(0xFFE2A7) : Color.White, 2);
+            e.Graphics.DrawPath(pen, outline);
         }
     }
 
-    private void DrawLabel(Graphics graphics, MapCell cell, bool dim)
+    private void DrawTile(Graphics graphics, MapCell cell)
+    {
+        var node = cell.Node;
+        bool dim = !cell.Expanded && filter.Length > 0 &&
+            !node.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
+        bool unavailable = node.Unreadable || node.Skipped;
+        var colors = dim ? Dimmed : unavailable ? Unavailable : cell.Expanded ? Frame : node.IsDirectory ? Sand : Slate;
+        var bounds = cell.Bounds;
+        if (Math.Min(bounds.Width, bounds.Height) < 7)
+        {
+            using var smallFill = new SolidBrush(colors.Colors[1]);
+            graphics.FillRectangle(smallFill, bounds);
+            return;
+        }
+
+        using var pane = PaneShape(bounds, 0.5f);
+        using var fill = new LinearGradientBrush(bounds, Color.Black, Color.Black, 45, true)
+            { InterpolationColors = colors };
+        graphics.FillPath(fill, pane);
+        if (unavailable)
+        {
+            using var hatch = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(dim ? 18 : 36, Color.White),
+                Color.Transparent);
+            graphics.FillPath(hatch, pane);
+        }
+
+        // A stronger rim distinguishes a folder from both its children and neighboring files.
+        float rimWidth = node.IsDirectory ? 2 : 1;
+        Color rim = dim ? Rgb(0x505766) : node.IsDirectory
+            ? unavailable ? Rgb(0xA99AB7) : cell.Expanded ? Rgb(0xBF9A76) : Rgb(0x796049)
+            : Rgb(0x34394E);
+        using var rimPath = PaneShape(bounds, rimWidth / 2);
+        using var rimPen = new Pen(rim, rimWidth);
+        graphics.DrawPath(rimPen, rimPath);
+        if (bounds.Width >= 20 && bounds.Height >= 16)
+        {
+            using var inset = PaneShape(bounds, rimWidth + 0.5f);
+            using var light = new LinearGradientBrush(bounds, Color.FromArgb(dim ? 22 : 90, Color.White),
+                Color.FromArgb(0, Color.White), LinearGradientMode.Vertical);
+            using var highlight = new Pen(light);
+            graphics.DrawPath(highlight, inset);
+        }
+
+        Color foreground = dim ? Rgb(0xB6BDCA) : node.IsDirectory && !cell.Expanded && !unavailable ? SandInk : PaleInk;
+        DrawLabel(graphics, cell, foreground);
+    }
+
+    private static GraphicsPath PaneShape(Rectangle bounds, float inset)
+    {
+        var rect = RectangleF.Inflate(bounds, -inset, -inset);
+        var shape = new GraphicsPath();
+        float radius = Math.Min(5, Math.Min(rect.Width, rect.Height) / 3);
+        if (radius >= 1)
+            shape.AddRoundedRectangle(rect, new SizeF(radius, radius));
+        else if (rect.Width > 0 && rect.Height > 0)
+            shape.AddRectangle(rect);
+        return shape;
+    }
+
+    private static ColorBlend Gradient(int light, int middle, int shade) => new()
+    {
+        Colors = [Rgb(light), Rgb(middle), Rgb(shade)],
+        Positions = [0, 0.45f, 1]
+    };
+
+    private static Color Rgb(int value) => Color.FromArgb(255, Color.FromArgb(value));
+
+    private void DrawLabel(Graphics graphics, MapCell cell, Color foreground)
     {
         if (cell.Bounds.Width < 28 || cell.HeaderHeight < 18)
             return;
-
         const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
             TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
-        var label = new Rectangle(cell.Bounds.X + 5, cell.Bounds.Y + 1, cell.Bounds.Width - 10, 23);
-        Color foreground = dim ? Color.FromArgb(161, 171, 186) : Color.FromArgb(251, 247, 241);
+        var label = new Rectangle(cell.Bounds.X + 7, cell.Bounds.Y + 2, cell.Bounds.Width - 14,
+            Math.Min(23, cell.HeaderHeight - 4));
         string size = cell.Node.Unreadable ? "Unreadable" : cell.Node.Skipped ? "Skipped" :
             ScanNode.FormatSize(cell.Node.Bytes);
         if (cell.Expanded && label.Width >= 132)
@@ -218,9 +280,10 @@ internal sealed class TreemapView : Control
             label.Width -= sizeWidth;
         }
         TextRenderer.DrawText(graphics, cell.Node.Name, titleFont, label, foreground, flags);
-        if (!cell.Expanded && cell.Bounds.Height >= 44)
+        if (!cell.Expanded && cell.Bounds.Height >= 46)
         {
-            label.Y += 20;
+            label.Y += 23;
+            label.Height = Math.Min(label.Height, cell.Bounds.Bottom - label.Y - 2);
             TextRenderer.DrawText(graphics, size, detailFont, label, foreground, flags);
         }
     }
