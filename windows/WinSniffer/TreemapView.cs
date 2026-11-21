@@ -100,16 +100,23 @@ internal static class TreemapLayout
 
 internal sealed class TreemapView : Control
 {
-    private static readonly ColorBlend Sand = Gradient(0xEFD6B2, 0xD3B38F, 0xA68667);
-    private static readonly ColorBlend Slate = Gradient(0x637292, 0x515C7F, 0x3B3C59);
-    private static readonly ColorBlend Frame = Gradient(0x57473E, 0x443933, 0x2D2B33);
-    private static readonly ColorBlend Unavailable = Gradient(0x655B74, 0x50465F, 0x373144);
-    private static readonly ColorBlend Dimmed = Gradient(0x3E4651, 0x313945, 0x272C36);
+    // Satin panes matching the Mac palette: warm sand folders and cool slate files, each a slightly translucent
+    // sweep from a lit top-left corner to a shaded bottom-right one.
+    private static readonly (int Rgb, int Alpha)[] Sand = [(0xF0D6B3, 240), (0xD4B38F, 235), (0xA88566, 235)];
+    private static readonly (int Rgb, int Alpha)[] Slate = [(0x99A6C4, 240), (0x757A9E, 235), (0x524F75, 235)];
+    // Open folders and unreadable leaves are thin tints, denser at the top, over the frosted backdrop.
+    private static readonly (int Rgb, int Top, int Bottom) Frame = (0xFFDBAD, 19, 15);
+    private static readonly (int Rgb, int Top, int Bottom) Unavailable = (0xFFFFFF, 23, 17);
+    private const double DimOpacity = 0.22;
     private static readonly ColorBlend HoverGlow = GlowGradient(0xFFF0D4, 26, 67, 31);
     private static readonly ColorBlend UpdateGlow = GlowGradient(0xFFC475, 16, 48, 22);
-    private static readonly Color PaleInk = Rgb(0xFFF9F0);
-    private static readonly Color SandInk = Rgb(0x2B211B);
-    private readonly ToolTip tooltip = new();
+    private static readonly Color SandInk = Rgb(0x291C12);
+    private static readonly Color SlateInk = Rgb(0xF7F8FA);
+    private static readonly Color PaleInk = Theme.Text;
+    private static readonly Color DimInk = Theme.Blend(Theme.Text, Rgb(0x20242E), 0.3);
+    private readonly ToolTip tooltip = new() { OwnerDraw = true };
+    private readonly Font tooltipFont = new("Segoe UI", 9);
+    private string tooltipText = "";
     private readonly System.Windows.Forms.Timer tooltipTimer = new() { Interval = 350 };
     private List<MapCell> cells = [];
     private ScanNode? root;
@@ -129,16 +136,47 @@ internal sealed class TreemapView : Control
     public event Action<ScanNode>? OpenRequested;
     public event Action<ScanNode, Point>? MenuRequested;
     public event Action<ScanNode?>? SelectionChanged;
-    public static readonly Color Surface = Rgb(0x191B23);
-
     public TreemapView()
     {
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
             ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-        BackColor = Surface;
+        BackColor = Theme.BackdropBottom;
         TabStop = true;
         ApplyLanguage();
         tooltipTimer.Tick += (_, _) => ShowIdleTooltip();
+        // A dark material tooltip, like the Mac's, instead of the stock light one.
+        tooltip.Popup += (_, e) => e.ToolTipSize =
+            TextRenderer.MeasureText(tooltipText, tooltipFont, Size.Empty, TextFormatFlags.NoPrefix) + new Size(18, 12);
+        tooltip.Draw += (_, e) =>
+        {
+            using var fill = new SolidBrush(Theme.Menu);
+            e.Graphics.FillRectangle(fill, e.Bounds);
+            using var border = new Pen(Theme.ControlBorder);
+            e.Graphics.DrawRectangle(border, e.Bounds.X, e.Bounds.Y, e.Bounds.Width - 1, e.Bounds.Height - 1);
+            TextRenderer.DrawText(e.Graphics, tooltipText, tooltipFont, Rectangle.Inflate(e.Bounds, -9, -6),
+                Theme.Text, TextFormatFlags.NoPrefix | TextFormatFlags.Left | TextFormatFlags.Top);
+        };
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        // The Mac's stand-in for its blurred desktop: a diagonal from the top-left to a point 30 % across the bottom.
+        if (ClientSize.Width < 1 || ClientSize.Height < 1)
+            return;
+        // GDI+ repeats a gradient past its end point, so stretch it to the far corner and hold the end colour.
+        float w = ClientSize.Width, h = ClientSize.Height;
+        float dx = w * 0.3f, dy = h;
+        float reach = Math.Max(1, (w * dx + h * dy) / (dx * dx + dy * dy));
+        using var backdrop = new LinearGradientBrush(new PointF(0, 0), new PointF(dx * reach, dy * reach),
+            Theme.BackdropTop, Theme.BackdropBottom)
+        {
+            InterpolationColors = new ColorBlend
+            {
+                Colors = [Theme.BackdropTop, Theme.BackdropBottom, Theme.BackdropBottom],
+                Positions = [0, Math.Min(0.999f, 1 / reach), 1]
+            }
+        };
+        e.Graphics.FillRectangle(backdrop, e.ClipRectangle);
     }
 
     public void ApplyLanguage()
@@ -201,7 +239,7 @@ internal sealed class TreemapView : Control
                 { Unreadable: true } => "Windows denied access or could not read this folder",
                 _ => "This folder has no items to display"
             };
-            TextRenderer.DrawText(e.Graphics, T(empty), Font, ClientRectangle, Color.FromArgb(191, 204, 221),
+            TextRenderer.DrawText(e.Graphics, T(empty), Font, ClientRectangle, Theme.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             return;
         }
@@ -212,6 +250,9 @@ internal sealed class TreemapView : Control
             if (e.ClipRectangle.IntersectsWith(cell.Bounds))
                 DrawTile(e.Graphics, cell);
         }
+
+        // Frosted grain over all the glass, under the glow and the labels.
+        e.Graphics.FillRectangle(Theme.Grain, e.ClipRectangle);
 
         // Paint the glow over the whole folder, including nested content, then paint crisp labels.
         foreach (var cell in cells)
@@ -224,18 +265,31 @@ internal sealed class TreemapView : Control
         foreach (var cell in cells)
         {
             if (e.ClipRectangle.IntersectsWith(cell.Bounds))
-                DrawLabel(e.Graphics, cell, LabelColor(cell));
+                DrawLabel(e.Graphics, cell);
         }
 
+        // Outlines go last: the selection in the accent colour, then the hovered tile. A hovered folder is marked
+        // mostly by its glow; a hovered file gets a light wash and a bright outline.
         foreach (var cell in cells)
         {
-            bool selectedTile = cell.Node == selected;
-            bool hoveredFile = cell.Node == hovered && !cell.Node.IsDirectory;
-            if (!e.ClipRectangle.IntersectsWith(cell.Bounds) || !(selectedTile || hoveredFile))
+            if (cell.Node == selected && e.ClipRectangle.IntersectsWith(cell.Bounds))
+            {
+                using var outline = PaneShape(cell.Bounds, 1);
+                using var pen = new Pen(Theme.Accent, 2.5f);
+                e.Graphics.DrawPath(pen, outline);
+            }
+        }
+        foreach (var cell in cells)
+        {
+            if (cell.Node != hovered || !e.ClipRectangle.IntersectsWith(cell.Bounds))
                 continue;
-
-            using var outline = PaneShape(cell.Bounds, 1.5f);
-            using var pen = new Pen(selectedTile ? Rgb(0xFFE2A7) : Rgb(0xFFF5E4), 2);
+            using var outline = PaneShape(cell.Bounds, 1);
+            if (!cell.Node.IsDirectory)
+            {
+                using var wash = new SolidBrush(Color.FromArgb(26, Color.White));
+                e.Graphics.FillPath(wash, outline);
+            }
+            using var pen = new Pen(Color.FromArgb(cell.Node.IsDirectory ? 140 : 230, Color.White), 1.5f);
             e.Graphics.DrawPath(pen, outline);
         }
     }
@@ -243,45 +297,75 @@ internal sealed class TreemapView : Control
     private void DrawTile(Graphics graphics, MapCell cell)
     {
         var node = cell.Node;
-        bool dim = IsDimmed(cell);
-        bool unavailable = node.Unreadable || node.Skipped;
-        var colors = dim ? Dimmed : unavailable ? Unavailable : cell.Expanded ? Frame : node.IsDirectory ? Sand : Slate;
+        double opacity = IsDimmed(cell) ? DimOpacity : 1;
+        bool unavailable = !cell.Expanded && (node.Unreadable || node.Skipped);
         var bounds = cell.Bounds;
+        bool solid = !cell.Expanded && !unavailable;
+        var satin = node.IsDirectory ? Sand : Slate;
+        var tint = cell.Expanded ? Frame : Unavailable;
+
         if (Math.Min(bounds.Width, bounds.Height) < 7)
         {
-            using var smallFill = new SolidBrush(colors.Colors[1]);
+            using var smallFill = new SolidBrush(solid
+                ? Theme.Alpha((int)(satin[1].Alpha * opacity), satin[1].Rgb)
+                : Theme.Alpha((int)(tint.Top * opacity), tint.Rgb));
             graphics.FillRectangle(smallFill, bounds);
             return;
         }
 
         using var pane = PaneShape(bounds, 0.5f);
-        using var fill = new LinearGradientBrush(bounds, Color.Black, Color.Black, 45, true)
-            { InterpolationColors = colors };
-        graphics.FillPath(fill, pane);
+        if (solid)
+        {
+            // Satin sweep from the lit top-left corner to the shaded bottom-right, like folded paper.
+            using var fill = new LinearGradientBrush(bounds, Color.Black, Color.Black, 45, true)
+            {
+                InterpolationColors = new ColorBlend
+                {
+                    Colors = satin.Select(stop => Theme.Alpha((int)(stop.Alpha * opacity), stop.Rgb)).ToArray(),
+                    Positions = [0, 0.45f, 1]
+                }
+            };
+            graphics.FillPath(fill, pane);
+        }
+        else
+        {
+            // Lit from above: slightly denser at the top, thinning towards the bottom.
+            using var fill = new LinearGradientBrush(bounds, Theme.Alpha((int)(tint.Top * opacity), tint.Rgb),
+                Theme.Alpha((int)(tint.Bottom * opacity), tint.Rgb), LinearGradientMode.Vertical);
+            graphics.FillPath(fill, pane);
+        }
+
         if (unavailable)
         {
-            using var hatch = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(dim ? 18 : 36, Color.White),
-                Color.Transparent);
-            graphics.FillPath(hatch, pane);
+            var state = graphics.Save();
+            graphics.SetClip(pane, CombineMode.Intersect);
+            using var hatch = new Pen(Color.FromArgb((int)(33 * opacity), Color.White), 1);
+            for (int x = bounds.Left - bounds.Height; x < bounds.Right; x += 7)
+                graphics.DrawLine(hatch, x, bounds.Bottom, x + bounds.Height, bounds.Top);
+            graphics.Restore(state);
         }
 
-        // A stronger rim distinguishes a folder from both its children and neighboring files.
-        float rimWidth = node.IsDirectory ? 2 : 1;
-        Color rim = dim ? Rgb(0x505766) : node.IsDirectory
-            ? unavailable ? Rgb(0xA99AB7) : cell.Expanded ? Rgb(0xBF9A76) : Rgb(0x796049)
-            : Rgb(0x34394E);
-        using var rimPath = PaneShape(bounds, rimWidth / 2);
-        using var rimPen = new Pen(rim, rimWidth);
-        graphics.DrawPath(rimPen, rimPath);
-        if (bounds.Width >= 20 && bounds.Height >= 16)
+        if (bounds.Width <= 5 || bounds.Height <= 5)
+            return;
+        // A dark hairline rim around every pane, then a bright top edge fading out down the sides, like light
+        // catching the rim of a pane of glass.
+        using var rim = new Pen(Color.FromArgb((int)(97 * opacity), Color.Black), 1);
+        graphics.DrawPath(rim, pane);
+        using var inner = PaneShape(bounds, 1.25f);
+        float fade = Math.Min(bounds.Height, 46f) / bounds.Height;
+        using var light = new LinearGradientBrush(bounds, Color.White, Color.White, LinearGradientMode.Vertical)
         {
-            using var inset = PaneShape(bounds, rimWidth + 0.5f);
-            using var light = new LinearGradientBrush(bounds, Color.FromArgb(dim ? 22 : 90, Color.White),
-                Color.FromArgb(0, Color.White), LinearGradientMode.Vertical);
-            using var highlight = new Pen(light);
-            graphics.DrawPath(highlight, inset);
-        }
-
+            InterpolationColors = new ColorBlend
+            {
+                Colors = fade < 0.999f
+                    ? [Color.FromArgb((int)(77 * opacity), Color.White), Color.FromArgb(0, Color.White),
+                        Color.FromArgb(0, Color.White)]
+                    : [Color.FromArgb((int)(77 * opacity), Color.White), Color.FromArgb(0, Color.White)],
+                Positions = fade < 0.999f ? [0, fade, 1] : [0, 1]
+            }
+        };
+        using var highlight = new Pen(light, 1);
+        graphics.DrawPath(highlight, inner);
     }
 
     private static void DrawFolderGlow(Graphics graphics, Rectangle bounds, ColorBlend colors)
@@ -295,26 +379,31 @@ internal sealed class TreemapView : Control
     private bool IsDimmed(MapCell cell) => !cell.Expanded && filter.Length > 0 &&
         !cell.Node.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
 
-    private Color LabelColor(MapCell cell) => IsDimmed(cell) ? Rgb(0xB6BDCA)
-        : cell.Node.IsDirectory && !cell.Expanded && !cell.Node.Unreadable && !cell.Node.Skipped ? SandInk : PaleInk;
+    /// <summary>Name and size colours: dark ink on sand, light ink on slate and on the glass tints.</summary>
+    private (Color Name, Color Size) LabelColors(MapCell cell)
+    {
+        if (IsDimmed(cell))
+            return (DimInk, DimInk);
+        var node = cell.Node;
+        if (cell.Expanded || node.Unreadable || node.Skipped)
+            return (PaleInk, Theme.Muted);
+        // The size line is the ink at 70 % over the middle of the satin sweep.
+        return node.IsDirectory
+            ? (SandInk, Theme.Blend(SandInk, Rgb(Sand[1].Rgb), 0.7))
+            : (SlateInk, Theme.Blend(SlateInk, Rgb(Slate[1].Rgb), 0.7));
+    }
 
     private static GraphicsPath PaneShape(Rectangle bounds, float inset)
     {
         var rect = RectangleF.Inflate(bounds, -inset, -inset);
         var shape = new GraphicsPath();
-        float radius = Math.Min(5, Math.Min(rect.Width, rect.Height) / 3);
+        float radius = Math.Min(6, Math.Min(rect.Width, rect.Height) / 3.5f);
         if (radius >= 1)
             shape.AddRoundedRectangle(rect, new SizeF(radius, radius));
         else if (rect.Width > 0 && rect.Height > 0)
             shape.AddRectangle(rect);
         return shape;
     }
-
-    private static ColorBlend Gradient(int light, int middle, int shade) => new()
-    {
-        Colors = [Rgb(light), Rgb(middle), Rgb(shade)],
-        Positions = [0, 0.45f, 1]
-    };
 
     private static ColorBlend GlowGradient(int rgb, int start, int center, int end) => new()
     {
@@ -324,49 +413,54 @@ internal sealed class TreemapView : Control
 
     private static Color Rgb(int value) => Color.FromArgb(255, Color.FromArgb(value));
 
-    private void DrawLabel(Graphics graphics, MapCell cell, Color foreground)
+    private void DrawLabel(Graphics graphics, MapCell cell)
     {
-        if (cell.Bounds.Width < 20 || cell.HeaderHeight < 17)
+        var bounds = cell.Bounds;
+        if (bounds.Width < 20 || cell.HeaderHeight < 17)
             return;
-        int padding = cell.Bounds.Width >= 44 ? 7 : 4;
-        var label = new Rectangle(cell.Bounds.X + padding, cell.Bounds.Y + 2,
-            cell.Bounds.Width - 2 * padding, Math.Min(23, cell.HeaderHeight - 4));
+        var (ink, sizeInk) = LabelColors(cell);
         string size = cell.Node.Unreadable ? T("Unreadable") : cell.Node.Skipped ? T("Skipped") :
             ScanNode.FormatSize(cell.Node.Bytes);
+
         if (cell.Expanded)
         {
-            // Give the name most of the header. Drop the size when even its smallest font won't fit.
-            var sizeFont = FindFont(graphics, size, detailFonts, label.Width / 3, label.Height);
-            if (sizeFont is not null)
-            {
-                int width = MeasureLabel(graphics, size, sizeFont).Width;
-                TextRenderer.DrawText(graphics, size, sizeFont,
-                    new Rectangle(label.Right - width, label.Y, width, label.Height),
-                    foreground, LabelFlags | TextFormatFlags.Right);
-                label.Width -= width + 6;
-            }
+            // The header reads "name — size", as on the Mac. When that cannot fit, show the name alone rather
+            // than clipping the size.
+            int padding = bounds.Width >= 44 ? 7 : 4;
+            var header = new Rectangle(bounds.X + padding, bounds.Y + 2, bounds.Width - 2 * padding,
+                Math.Min(23, cell.HeaderHeight - 4));
+            string title = $"{cell.Node.Name} — {size}";
+            if (FindFont(graphics, title, titleFonts, header.Width, header.Height) is { } titleFont)
+                TextRenderer.DrawText(graphics, title, titleFont, header, ink, LabelFlags);
+            else if (FitFont(graphics, cell.Node.Name, titleFonts, header.Width, header.Height) is { } nameFont)
+                TextRenderer.DrawText(graphics, cell.Node.Name, nameFont, header, ink, LabelFlags);
+            return;
         }
-        DrawFittedLabel(graphics, cell.Node.Name, titleFonts, label, foreground, ellipsize: true);
-        if (!cell.Expanded && cell.Bounds.Height >= 44)
-        {
-            label.Y += 23;
-            label.Height = Math.Min(label.Height, cell.Bounds.Bottom - label.Y - 2);
-            DrawFittedLabel(graphics, size, detailFonts, label, foreground, ellipsize: false);
-        }
+
+        // Leaves centre the name with the size on a second line when there is room, as on the Mac.
+        var area = Rectangle.Inflate(bounds, -4, -2);
+        var font = FitFont(graphics, cell.Node.Name, titleFonts, area.Width, area.Height);
+        if (font is null)
+            return;
+        int nameHeight = MeasureLabel(graphics, cell.Node.Name, font).Height;
+        var sizeFont = FindFont(graphics, size, detailFonts, area.Width, area.Height - nameHeight);
+        int sizeHeight = sizeFont is null ? 0 : MeasureLabel(graphics, size, sizeFont).Height;
+        int top = area.Y + (area.Height - nameHeight - sizeHeight) / 2;
+        const TextFormatFlags centered = LabelFlags | TextFormatFlags.HorizontalCenter;
+        TextRenderer.DrawText(graphics, cell.Node.Name, font, new Rectangle(area.X, top, area.Width, nameHeight),
+            ink, centered);
+        if (sizeFont is not null)
+            TextRenderer.DrawText(graphics, size, sizeFont,
+                new Rectangle(area.X, top + nameHeight, area.Width, sizeHeight), sizeInk, centered);
     }
 
-    private static void DrawFittedLabel(Graphics graphics, string text, Font[] fonts, Rectangle bounds,
-        Color color, bool ellipsize)
+    /// <summary>The largest font that fits, or the smallest one when the name can be ellipsized to fit.</summary>
+    private static Font? FitFont(Graphics graphics, string text, Font[] fonts, int width, int height)
     {
-        var font = FindFont(graphics, text, fonts, bounds.Width, bounds.Height);
-        if (font is null && ellipsize)
-        {
-            var minimum = MeasureLabel(graphics, "M…", fonts[^1]);
-            if (minimum.Width <= bounds.Width && minimum.Height <= bounds.Height)
-                font = fonts[^1];
-        }
-        if (font is not null)
-            TextRenderer.DrawText(graphics, text, font, bounds, color, LabelFlags);
+        if (FindFont(graphics, text, fonts, width, height) is { } font)
+            return font;
+        var minimum = MeasureLabel(graphics, "M…", fonts[^1]);
+        return minimum.Width <= width && minimum.Height <= height ? fonts[^1] : null;
     }
 
     private static Font? FindFont(Graphics graphics, string text, Font[] fonts, int width, int height)
@@ -471,7 +565,8 @@ internal sealed class TreemapView : Control
             return;
 
         var offset = new Size(12, Math.Max(16, Cursor.Size.Height / 2));
-        tooltip.Show(DescribeHover(node, DateTime.UtcNow), this, point + offset, 19000);
+        tooltipText = DescribeHover(node, DateTime.UtcNow);
+        tooltip.Show(tooltipText, this, point + offset, 19000);
         tooltipShown = true;
     }
 
@@ -558,6 +653,7 @@ internal sealed class TreemapView : Control
         {
             tooltipTimer.Dispose();
             tooltip.Dispose();
+            tooltipFont.Dispose();
             foreach (var font in titleFonts)
                 font.Dispose();
             foreach (var font in detailFonts)

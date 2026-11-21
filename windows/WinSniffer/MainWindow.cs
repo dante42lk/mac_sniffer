@@ -6,10 +6,10 @@ namespace WinSniffer;
 
 internal sealed class MainWindow : Form
 {
-    private static readonly Color Chrome = Color.FromArgb(31, 38, 50);
-    private static readonly Color TextColor = Color.FromArgb(237, 241, 248);
-    private static readonly Color Muted = Color.FromArgb(176, 190, 210);
-    private static readonly Color Accent = Color.FromArgb(247, 197, 129);
+    private static readonly Color Chrome = Theme.Chrome;
+    private static readonly Color TextColor = Theme.Text;
+    private static readonly Color Muted = Theme.Muted;
+    private static readonly Color Accent = Color.FromArgb(240, 214, 179); // the sand folder colour
     private readonly TreemapView map = new() { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly Button open = Button("Open folder");
     private readonly Button drive = Button("Scan drive ▾");
@@ -28,13 +28,13 @@ internal sealed class MainWindow : Form
         AccessibleName = "Highlight tiles by name",
         Width = 172,
         Margin = new Padding(4, 0, 8, 0),
-        BackColor = TreemapView.Surface,
+        BackColor = Theme.Field,
         ForeColor = TextColor
     };
     private readonly NumericUpDown depth = new()
     {
         Minimum = 1, Maximum = 6, Value = 2, Width = 44, Margin = new Padding(2, 0, 0, 0),
-        AccessibleName = "Treemap depth", BackColor = TreemapView.Surface, ForeColor = TextColor
+        AccessibleName = "Treemap depth", BackColor = Theme.Field, ForeColor = TextColor
     };
     private readonly Label summary = Label(dock: DockStyle.Fill);
     private readonly Label free = Label(dock: DockStyle.Fill);
@@ -171,6 +171,8 @@ internal sealed class MainWindow : Form
         };
         DpiChanged += (_, _) => BeginInvoke(SizeChrome);
         ClientSizeChanged += (_, _) => FitBreadcrumbs();
+        foreach (var menu in new[] { driveMenu, itemMenu, languageMenu })
+            Theme.Apply(menu);
         ApplyLanguage();
         UpdateNavigation();
 
@@ -262,11 +264,12 @@ internal sealed class MainWindow : Form
         var button = new Button
         {
             Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, Height = 32,
-            ForeColor = TextColor, BackColor = Color.FromArgb(45, 55, 72), UseVisualStyleBackColor = false,
+            ForeColor = TextColor, BackColor = Theme.Control, UseVisualStyleBackColor = false,
             Margin = new Padding(0, 2, 6, 1)
         };
-        button.FlatAppearance.BorderColor = Color.FromArgb(70, 82, 102);
-        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(60, 73, 94);
+        button.FlatAppearance.BorderColor = Theme.ControlBorder;
+        button.FlatAppearance.MouseOverBackColor = Theme.ControlHover;
+        button.FlatAppearance.MouseDownBackColor = Theme.ControlBorder;
         return button;
     }
 
@@ -656,6 +659,10 @@ internal sealed class MainWindow : Form
             var button = Button(part.Name.Replace("&", "&&"));
             button.MaximumSize = new Size(275, 0);
             button.AutoEllipsis = true;
+            // Breadcrumbs read as links, as on the Mac: borderless, the current folder in plain text.
+            button.FlatAppearance.BorderSize = 0;
+            button.BackColor = Chrome;
+            button.ForeColor = part == current ? TextColor : Theme.Link;
             button.Click += (_, _) => Zoom(part);
             breadcrumbs.Controls.Add(button);
             tips.SetToolTip(button, part.FullPath);
@@ -717,12 +724,14 @@ internal sealed class MainWindow : Form
         using var dialog = new Form
         {
             Text = F("Preview · {0}", node.Name), ClientSize = new Size(650, 420),
-            StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, MinimizeBox = false
+            StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, MinimizeBox = false,
+            BackColor = Chrome, ForeColor = TextColor
         };
+        dialog.HandleCreated += (_, _) => Theme.ApplyFrame(dialog.Handle);
         var text = new TextBox
         {
             Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false,
-            Font = font,
+            Font = font, BackColor = Theme.Field, ForeColor = TextColor, BorderStyle = BorderStyle.None,
             Text = TreemapView.Describe(node).Replace("\n", Environment.NewLine)
         };
         dialog.Controls.Add(text);
@@ -786,6 +795,12 @@ internal sealed class MainWindow : Form
         {
             MessageBox.Show(this, T(error.Message), "WinSniffer", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.ApplyFrame(Handle);
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
