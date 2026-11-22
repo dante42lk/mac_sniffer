@@ -35,7 +35,7 @@ internal static class Theme
     /// <summary>Link text (breadcrumbs): the accent lifted towards white so it stays legible on the dark chrome.</summary>
     public static readonly Color Link = Blend(Accent, Color.White, 0.7);
 
-    /// <summary>Fine monochrome noise that gives the panes their frosted texture (the Mac grain at 10 % overlay).</summary>
+    /// <summary>A reusable low-contrast texture for individual satin panes.</summary>
     public static readonly TextureBrush Grain = CreateGrain();
 
     public static Color Rgb(int value) => Color.FromArgb(255, Color.FromArgb(value));
@@ -88,7 +88,7 @@ internal static class Theme
 
     private static TextureBrush CreateGrain()
     {
-        // Zero-mean noise: lighter and darker specks up to about 10 % opacity, as an overlay blend at 10 % gives.
+        // Keep bright specks faint against darker slate.
         using var bitmap = new Bitmap(64, 64, PixelFormat.Format32bppArgb);
         var random = new Random(17);
         for (int y = 0; y < bitmap.Height; y++)
@@ -96,7 +96,7 @@ internal static class Theme
             for (int x = 0; x < bitmap.Width; x++)
             {
                 int value = random.Next(256) - 128;
-                bitmap.SetPixel(x, y, Color.FromArgb(Math.Abs(value) * 26 / 128, value >= 0 ? Color.White : Color.Black));
+            bitmap.SetPixel(x, y, Color.FromArgb(Math.Abs(value) * 11 / 128, value >= 0 ? Color.White : Color.Black));
             }
         }
         return new TextureBrush(bitmap, WrapMode.Tile);
