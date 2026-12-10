@@ -3,7 +3,12 @@ import SnifferCore
 import SwiftUI
 
 func formatBytes(_ bytes: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    // ByteCountFormatter always speaks the system language; a View > Language choice that differs from it
+    // formats in the chosen one instead.
+    guard Localization.current != Localization.detected else {
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+    return bytes.formatted(.byteCount(style: .file).locale(Localization.locale))
 }
 
 struct ContentView: View {

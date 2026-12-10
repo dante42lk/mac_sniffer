@@ -38,7 +38,13 @@ enum Localization {
 
     /// The locale numbers and dates are formatted with: the UI language in the user's region.
     static var locale: Locale {
-        current == .russian ? Locale(identifier: "ru_" + (Locale.current.region?.identifier ?? "RU")) : Locale.current
+        // The system's own locale when it speaks the UI language, else that language in the user's region.
+        let region = Locale.current.region?.identifier
+        switch current {
+        case _ where current == detected: return Locale.current
+        case .russian: return Locale(identifier: "ru_" + (region ?? "RU"))
+        case .english: return Locale(identifier: "en_" + (region ?? "US"))
+        }
     }
 
     static let russian: [String: String] = [

@@ -79,3 +79,13 @@ extension Trait where Self == UILanguageTrait {
         #expect(MacSnifferApp.appearance("system") == nil)
     }
 }
+
+@Suite struct SizeLanguageTests {
+    @Test func sizesFollowTheChosenLanguage() async {
+        let other: UILanguage = Localization.detected == .russian ? .english : .russian
+        await Localization.$override.withValue(other) {
+            let text = formatBytes(494_000_000_000)
+            #expect(text.contains(other == .russian ? "ГБ" : "GB"))
+        }
+    }
+}
