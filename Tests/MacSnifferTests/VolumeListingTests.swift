@@ -64,7 +64,7 @@ private func waitUntil(timeout: Double = 5, _ condition: () -> Bool) async -> Bo
         let list = VolumeList(load: { loader.load() }, observesWorkspace: false)
         #expect(Date().timeIntervalSince(start) < 0.25)
         #expect(list.entries.isEmpty)
-        #expect(await waitUntil { list.entries.map(\.title) == ["1"] })
+        #expect(await waitUntil(timeout: 30) { list.entries.map(\.title) == ["1"] })
     }
 
     @Test func overlappingRefreshesCoalesceAndNewestWins() async throws {
@@ -73,7 +73,8 @@ private func waitUntil(timeout: Double = 5, _ condition: () -> Bool) async -> Bo
         list.refresh()
         list.refresh()
         list.refresh()
-        #expect(await waitUntil { list.entries.map(\.title) == ["2"] })
+        // Generous: the listing runs at utility priority, which a busy parallel test run can delay for seconds.
+        #expect(await waitUntil(timeout: 30) { list.entries.map(\.title) == ["2"] })
         try await Task.sleep(for: .milliseconds(400))
         #expect(loader.calls == 2, "the three requests during the first listing ran as one")
         #expect(list.entries.map(\.title) == ["2"])

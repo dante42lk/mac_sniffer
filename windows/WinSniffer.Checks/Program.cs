@@ -82,7 +82,9 @@ internal static class Program
             foreach (var palette in new[] { Theme.Dark, Theme.Light })
             {
                 Require(Contrast(palette.Text, palette.Chrome) >= 7 && Contrast(palette.Muted, palette.Chrome) >= 4.5 &&
-                    Contrast(palette.Muted, palette.UnavailableBottom) >= 4.5 && Contrast(palette.Text, palette.Field) >= 7,
+                    Contrast(palette.Muted, Theme.Blend(palette.UnavailableBottom, palette.BackdropBottom,
+                        palette.UnavailableBottom.A / 255.0)) >= 4.5 &&
+                    Contrast(palette.Text, palette.Field) >= 7,
                     $"Readable text in the {(palette.IsDark ? "dark" : "light")} appearance");
             }
             Require(ShellActions.RunsAsProgram(@"C:\x\Setup.EXE") && ShellActions.RunsAsProgram(@"C:\x\run.ps1") &&

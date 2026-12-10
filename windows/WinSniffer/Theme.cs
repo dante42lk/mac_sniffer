@@ -15,8 +15,12 @@ internal sealed record Palette(
     Color BackdropTop, Color BackdropBottom,
     Color Chrome, Color Field, Color Control, Color ControlBorder, Color ControlHover, Color Menu,
     Color Text, Color Muted, Color Disabled,
-    Color FrameTop, Color FrameBottom, Color UnavailableTop, Color UnavailableBottom,
-    int RimAlpha, int HighlightAlpha, Color FolderHoverOutline, Color DimInk, int GrainAlpha);
+    Color FrameTop, Color FrameBottom, Color UnavailableTop, Color UnavailableBottom, Color Hatch,
+    int RimAlpha, int HighlightAlpha, int FolderGrain, int FileGrain)
+{
+    /// <summary>The middle of the backdrop diagonal, for colours composed over it.</summary>
+    public Color BackdropMiddle => Theme.Blend(BackdropTop, BackdropBottom, 0.5);
+}
 
 /// <summary>
 /// The current appearance. WinForms cannot composite against a live DWM blur, so the map paints the same stand-in
@@ -32,11 +36,13 @@ internal static class Theme
         ControlHover: Rgb(0x3A404C), Menu: Rgb(0x2B2F38),
         // White at 94 % and 66 % over the chrome, as the Mac label and sublabel.
         Text: Rgb(0xF2F2F3), Muted: Rgb(0xB4B5B8), Disabled: Rgb(0x7A7D84),
-        // A warm glass tint at 7.5 %, as the Mac's dark frame.
+        // The Mac's dark glass: a warm frame tint at 7.5 % and an unreadable tint at 9 %, each thinning to 80 % and
+        // 72 % at the bottom, white hatching at 13 %, a black rim at 38 %, and a white top edge at 30 %.
         FrameTop: Alpha(19, 0xFFDBAD), FrameBottom: Alpha(15, 0xFFDBAD),
-        UnavailableTop: Rgb(0x3A404A), UnavailableBottom: Rgb(0x292D36),
-        RimAlpha: 97, HighlightAlpha: 77, FolderHoverOutline: Alpha(140, 0xFFFFFF),
-        DimInk: Blend(Rgb(0xF2F2F3), Rgb(0x20242E), 0.3), GrainAlpha: 11);
+        UnavailableTop: Alpha(23, 0xFFFFFF), UnavailableBottom: Alpha(17, 0xFFFFFF), Hatch: Alpha(33, 0xFFFFFF),
+        RimAlpha: 97, HighlightAlpha: 77,
+        // Speck strength matching the Mac's 10 % overlay grain over the middle of the sand and slate sweeps.
+        FolderGrain: 14, FileGrain: 24);
 
     public static readonly Palette Light = new(
         IsDark: false,
@@ -44,13 +50,15 @@ internal static class Theme
         // A frosted light grey just above the backdrop, with white fields like the Mac's light controls.
         Chrome: Rgb(0xECEFF3), Field: Rgb(0xFBFBFC), Control: Rgb(0xF8F9FA), ControlBorder: Rgb(0xC4C9D2),
         ControlHover: Rgb(0xE1E5EB), Menu: Rgb(0xF6F7F9),
-        // Black at 86 % and about 63 % over the chrome; the muted line keeps 4.5:1 on the unavailable fill.
-        Text: Rgb(0x232427), Muted: Rgb(0x56585D), Disabled: Rgb(0xA4A7AD),
-        // White glass at 34 %, as the Mac's light frame.
-        FrameTop: Alpha(96, 0xFFFFFF), FrameBottom: Alpha(78, 0xFFFFFF),
-        UnavailableTop: Rgb(0xD8DCE3), UnavailableBottom: Rgb(0xCCD1DA),
-        RimAlpha: 51, HighlightAlpha: 217, FolderHoverOutline: Alpha(150, 0x3A3F4A),
-        DimInk: Blend(Rgb(0x232427), Rgb(0xD6DCE5), 0.3), GrainAlpha: 7);
+        // Black at 86 % over the chrome; the muted line keeps 4.5:1 on the unreadable tint.
+        Text: Rgb(0x232427), Muted: Rgb(0x4D4F54), Disabled: Rgb(0xA4A7AD),
+        // The Mac's light glass: a white frame at 34 %, an unreadable tint of black at 10 % with black hatching at
+        // 14 %, a black rim at 20 %, and a white top edge at 85 %.
+        FrameTop: Alpha(87, 0xFFFFFF), FrameBottom: Alpha(70, 0xFFFFFF),
+        UnavailableTop: Alpha(26, 0x000000), UnavailableBottom: Alpha(19, 0x000000), Hatch: Alpha(36, 0x000000),
+        RimAlpha: 51, HighlightAlpha: 217,
+        // The Mac's light grain is a 7 % overlay.
+        FolderGrain: 10, FileGrain: 17);
 
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinSniffer", "appearance.txt");
@@ -81,11 +89,23 @@ internal static class Theme
     /// <summary>Link text (breadcrumbs): the accent moved towards the text colour so it stays legible.</summary>
     public static Color Link => Current.IsDark ? Blend(Accent, Color.White, 0.7) : Blend(Accent, Color.Black, 0.75);
 
-    /// <summary>A reusable low-contrast texture for individual satin panes.</summary>
-    public static TextureBrush Grain => Current.IsDark ? DarkGrain : LightGrain;
+    /// <summary>
+    /// Reusable low-contrast textures for the satin panes. The Mac overlays its grain on everything, but an overlay
+    /// all but vanishes over the dark backdrop and the glass, so only the satin shows it; these specks reproduce
+    /// its strength there.
+    /// </summary>
+    public static TextureBrush Grain(bool folder) => (Current.IsDark, folder) switch
+    {
+        (true, true) => DarkFolderGrain,
+        (true, false) => DarkFileGrain,
+        (false, true) => LightFolderGrain,
+        _ => LightFileGrain
+    };
 
-    private static readonly TextureBrush DarkGrain = CreateGrain(Dark.GrainAlpha);
-    private static readonly TextureBrush LightGrain = CreateGrain(Light.GrainAlpha);
+    private static readonly TextureBrush DarkFolderGrain = CreateGrain(Dark.FolderGrain);
+    private static readonly TextureBrush DarkFileGrain = CreateGrain(Dark.FileGrain);
+    private static readonly TextureBrush LightFolderGrain = CreateGrain(Light.FolderGrain);
+    private static readonly TextureBrush LightFileGrain = CreateGrain(Light.FileGrain);
 
     public static Color Rgb(int value) => Color.FromArgb(255, Color.FromArgb(value));
 

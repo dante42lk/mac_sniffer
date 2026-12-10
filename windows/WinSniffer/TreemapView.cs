@@ -120,7 +120,6 @@ internal sealed class TreemapView : Control
     private static readonly Color SandInk = Rgb(0x291C12);
     private static readonly Color SlateInk = Rgb(0xF7F8FA);
     private static Color PaleInk => Theme.Text;
-    private static Color DimInk => Theme.Current.DimInk;
     private readonly ToolTip tooltip = new() { OwnerDraw = true };
     private readonly Font tooltipFont = new("Segoe UI", 9);
     private string tooltipText = "";
@@ -332,8 +331,7 @@ internal sealed class TreemapView : Control
             if (cell.Node != hovered || !e.ClipRectangle.IntersectsWith(cell.Bounds))
                 continue;
             using var outline = PaneShape(cell.Bounds, 1);
-            using var pen = new Pen(cell.Node.IsDirectory ? Theme.Current.FolderHoverOutline : Color.FromArgb(230, Color.White),
-                1.5f);
+            using var pen = new Pen(Color.FromArgb(cell.Node.IsDirectory ? 140 : 230, Color.White), 1.5f);
             e.Graphics.DrawPath(pen, outline);
         }
         DrawDropTarget(e.Graphics);
@@ -352,6 +350,9 @@ internal sealed class TreemapView : Control
         graphics.DrawPath(border, shape);
     }
 
+    // The Mac's pane drawing (drawTreemapPanes in Sources/MacSniffer/TreemapView.swift): a satin sweep for readable
+    // leaves, a lit-from-above glass tint for open folders and unreadable leaves, hatching on unreadable ones, then a
+    // hairline rim and a bright top edge.
     private void DrawTile(Graphics graphics, MapCell cell)
     {
         var node = cell.Node;
@@ -366,12 +367,13 @@ internal sealed class TreemapView : Control
 
         if (Math.Min(bounds.Width, bounds.Height) < 7)
         {
+            // Too small for gradients: a solid pane with the Mac's hairline gap.
             using var smallFill = new SolidBrush(solid ? satin.Colors[1] : top);
-            graphics.FillRectangle(smallFill, bounds);
+            graphics.FillRectangle(smallFill, RectangleF.Inflate(bounds, -0.25f, -0.25f));
             return;
         }
 
-        using var pane = PaneShape(bounds, 0.5f);
+        using var pane = PaneShape(bounds, 1);
         if (solid)
         {
             // Satin sweep from the lit top-left corner to the shaded bottom-right, like folded paper.
@@ -380,10 +382,10 @@ internal sealed class TreemapView : Control
                 InterpolationColors = satin
             };
             graphics.FillPath(fill, pane);
-            if (!dimmed && bounds.Width >= 56 && bounds.Height >= 56)
+            if (!dimmed && bounds.Width >= 14 && bounds.Height >= 14)
             {
                 // Stay inside the rounded corners without another antialiased path fill.
-                graphics.FillRectangle(Theme.Grain, Rectangle.Inflate(bounds, -4, -4));
+                graphics.FillRectangle(Theme.Grain(node.IsDirectory), Rectangle.Inflate(bounds, -3, -3));
             }
         }
         else
@@ -393,13 +395,22 @@ internal sealed class TreemapView : Control
             graphics.FillPath(fill, pane);
         }
 
+        if (unavailable)
+        {
+            // Diagonal hatching, rising to the right every 7 pixels, clipped to the pane.
+            var state = graphics.Save();
+            graphics.SetClip(pane, CombineMode.Intersect);
+            using var hatch = new Pen(ScaleAlpha(Theme.Current.Hatch, opacity), 1);
+            for (int x = bounds.Left - bounds.Height; x < bounds.Right; x += 7)
+                graphics.DrawLine(hatch, x, bounds.Bottom, x + bounds.Height, bounds.Top);
+            graphics.Restore(state);
+        }
+
         // A dark hairline rim around every pane, then a bright top edge fading out down the sides, like light
         // catching the rim of a pane of glass.
         using var rim = new Pen(Color.FromArgb((int)(Theme.Current.RimAlpha * opacity), Color.Black), 1);
         graphics.DrawPath(rim, pane);
-        if (unavailable)
-            return;
-        using var inner = PaneShape(bounds, 1.25f);
+        using var inner = PaneShape(bounds, 1.75f, maxRadius: 5.5f);
         float fade = Math.Min(bounds.Height, 46f) / bounds.Height;
         int edge = (int)(Theme.Current.HighlightAlpha * opacity);
         using var light = new LinearGradientBrush(bounds, Color.White, Color.White, LinearGradientMode.Vertical)
@@ -431,10 +442,18 @@ internal sealed class TreemapView : Control
     /// <summary>Name and size colours: dark ink on sand, light ink on slate and on the glass tints.</summary>
     private (Color Name, Color Size) LabelColors(MapCell cell)
     {
-        if (IsDimmed(cell))
-            return (DimInk, DimInk);
         var node = cell.Node;
-        if (cell.Expanded || node.Unreadable || node.Skipped)
+        bool glass = cell.Expanded || node.Unreadable || node.Skipped;
+        if (IsDimmed(cell))
+        {
+            // As on the Mac, a filtered-out label keeps its ink at 30 % over its faded pane.
+            var ink = glass ? PaleInk : node.IsDirectory ? SandInk : SlateInk;
+            var backdrop = Theme.Current.BackdropMiddle;
+            var under = glass ? backdrop
+                : Theme.Blend(node.IsDirectory ? Sand.Colors[1] : Slate.Colors[1], backdrop, DimOpacity * 0.92);
+            return (Theme.Blend(ink, under, 0.3), Theme.Blend(ink, under, 0.21));
+        }
+        if (glass)
             return (PaleInk, Theme.Muted);
         // The size line is the ink at 70 % over the middle of the satin sweep.
         return node.IsDirectory
@@ -456,11 +475,11 @@ internal sealed class TreemapView : Control
 
     private static Color ScaleAlpha(Color color, double opacity) => Color.FromArgb((int)(color.A * opacity), color);
 
-    private static GraphicsPath PaneShape(Rectangle bounds, float inset)
+    private static GraphicsPath PaneShape(Rectangle bounds, float inset, float maxRadius = 6)
     {
         var rect = RectangleF.Inflate(bounds, -inset, -inset);
         var shape = new GraphicsPath();
-        float radius = Math.Min(6, Math.Min(rect.Width, rect.Height) / 3.5f);
+        float radius = Math.Min(maxRadius, Math.Min(rect.Width, rect.Height) / 3.5f);
         if (radius >= 1)
             shape.AddRoundedRectangle(rect, new SizeF(radius, radius));
         else if (rect.Width > 0 && rect.Height > 0)

@@ -23,10 +23,15 @@ enum MacSnifferLauncher {
 struct MacSnifferApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model = AppModel()
+    @AppStorage(Localization.choiceKey) private var language = "system"
+    @AppStorage("Appearance") private var appearance = "system"
 
     var body: some Scene {
         WindowGroup {
             ContentView(model: model)
+                // A new identity rebuilds every view, so all text is drawn again in the chosen language.
+                .id(language)
+                .onChange(of: appearance, initial: true) { _, choice in NSApp.appearance = Self.appearance(choice) }
         }
         .commands {
             CommandGroup(after: .newItem) {
@@ -52,8 +57,35 @@ struct MacSnifferApp: App {
                     .keyboardShortcut("-", modifiers: .command).disabled(!model.canShowLessDetail)
                 Button(T("More Detail")) { model.showMoreDetail() }
                     .keyboardShortcut("=", modifiers: .command).disabled(!model.canShowMoreDetail)
+                Divider()
+                // Like the Windows toolbar's Appearance and Language menus.
+                Picker(T("Appearance"), selection: $appearance) {
+                    Text(T("Use System Setting")).tag("system")
+                    Text(T("Light")).tag("light")
+                    Text(T("Dark")).tag("dark")
+                }
+                // The choice is applied before the stored value changes, so the rebuilt views already use it.
+                Picker(T("Language"), selection: Binding(get: { language }, set: { choice in
+                    Localization.choose(choice)
+                    language = choice
+                })) {
+                    Text(T("System Language")).tag("system")
+                    Text("English").tag("en")
+                    Text("Русский").tag("ru")
+                }
             }
             SelectionCommands(model: model)
+        }
+    }
+}
+
+extension MacSnifferApp {
+    /// The app-wide appearance for a View > Appearance choice; nil follows the system.
+    static func appearance(_ choice: String) -> NSAppearance? {
+        switch choice {
+        case "light": NSAppearance(named: .aqua)
+        case "dark": NSAppearance(named: .darkAqua)
+        default: nil
         }
     }
 }

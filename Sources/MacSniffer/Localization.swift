@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The UI languages, matching WinSniffer's `UiText`: English and Russian.
 enum UILanguage: Sendable {
@@ -15,7 +16,25 @@ enum Localization {
     static let detected: UILanguage =
         Bundle.preferredLocalizations(from: ["en", "ru"]).first == "ru" ? .russian : .english
 
-    static var current: UILanguage { override ?? detected }
+    /// The View > Language choice, persisted under `choiceKey`: "system", "en", or "ru".
+    static let choiceKey = "UILanguage"
+    private static let chosen = OSAllocatedUnfairLock<UILanguage?>(
+        initialState: language(for: UserDefaults.standard.string(forKey: choiceKey)))
+
+    static func language(for choice: String?) -> UILanguage? {
+        switch choice {
+        case "en": .english
+        case "ru": .russian
+        default: nil
+        }
+    }
+
+    /// Applies a View > Language choice; the caller stores it and redraws.
+    static func choose(_ choice: String) {
+        chosen.withLock { $0 = language(for: choice) }
+    }
+
+    static var current: UILanguage { override ?? chosen.withLock { $0 } ?? detected }
 
     /// The locale numbers and dates are formatted with: the UI language in the user's region.
     static var locale: Locale {
@@ -32,6 +51,8 @@ enum Localization {
         "Show more folder levels": "Показать больше уровней папок",
         "Filter by name": "Фильтр по имени", "Scan": "Сканировать", "Scan Volume": "Сканировать том",
         "Volume": "Том", "What do you want to scan?": "Что сканировать?",
+        "Appearance": "Оформление", "Use System Setting": "Как в системе", "Light": "Светлое", "Dark": "Тёмное",
+        "Language": "Язык", "System Language": "Язык системы",
         "OK": "ОК", "Cancel": "Отменить", "Dismiss": "Скрыть",
         // Full Disk Access.
         "Some folders can\u{2019}t be read without Full Disk Access.":
@@ -41,7 +62,7 @@ enum Localization {
             "Полный доступ к диску получен. Повторите сканирование, чтобы учесть недоступные папки.",
         // Status bar.
         "Estimate from folders discovered so far": "Оценка по уже обнаруженным папкам",
-        "{0} files, {1} scanned \u{2014} {2}": "Файлов: {0}, просканировано {1} \u{2014} {2}",
+        "{0} files, {1} scanned": "Файлов: {0}, просканировано {1}",
         "Scan stopped \u{2014} {0} in {1}": "Сканирование остановлено \u{2014} {0} в {1}",
         "{0} in {1}": "{0} в {1}",
         "{0} folders couldn\u{2019}t be read": "Не удалось прочитать папок: {0}",

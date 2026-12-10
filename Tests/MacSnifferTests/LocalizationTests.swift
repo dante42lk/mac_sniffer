@@ -1,3 +1,4 @@
+import AppKit
 import Testing
 @testable import MacSniffer
 
@@ -60,5 +61,21 @@ extension Trait where Self == UILanguageTrait {
         #expect(FileActions.runsAsProgram(name: "Setup.PKG", mode: 0o644))
         #expect(!FileActions.runsAsProgram(name: "notes", mode: 0o644))
         #expect(!FileActions.runsAsProgram(name: "photo.jpg", mode: 0o755))
+    }
+}
+
+@MainActor
+@Suite struct ViewChoiceTests {
+    @Test func languageChoices() {
+        #expect(Localization.language(for: "ru") == .russian)
+        #expect(Localization.language(for: "en") == .english)
+        #expect(Localization.language(for: "system") == nil)
+        #expect(Localization.language(for: nil) == nil)
+    }
+
+    @Test func appearanceChoices() {
+        #expect(MacSnifferApp.appearance("light")?.name == .aqua)
+        #expect(MacSnifferApp.appearance("dark")?.name == .darkAqua)
+        #expect(MacSnifferApp.appearance("system") == nil)
     }
 }

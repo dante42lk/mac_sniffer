@@ -201,16 +201,21 @@ struct StatusBar: View {
                     .progressViewStyle(.linear).controlSize(.small).frame(width: 80)
                     .help(T("Estimate from folders discovered so far"))
                 Text("\u{2248}\(percent)%").monospacedDigit().foregroundStyle(.secondary)
-                Text(F("{0} files, {1} scanned \u{2014} {2}", model.progress.files.formatted(.number.locale(Localization.locale)), formatBytes(model.progress.bytes), model.progress.currentPath))
-                    .lineLimit(1).truncationMode(.middle)
+                Text(F("{0} files, {1} scanned", model.progress.files.formatted(.number.locale(Localization.locale)),
+                       formatBytes(model.progress.bytes)))
+                    .lineLimit(1)
             } else if model.scanState == .cancelled {
                 Text(F("Scan stopped \u{2014} {0} in {1}", formatBytes(model.progress.bytes), unit(model.progress.files, "file")))
             } else {
                 Text(F("{0} in {1}", formatBytes(model.root?.size ?? 0), unit(model.root?.fileCount ?? 0, "file")))
             }
-            // The selected item (or the zoomed folder), like the Windows summary.
-            if model.scanState != .scanning, let item = model.selection ?? model.zoomNode, item !== model.root {
-                Text(selectionSummary(item)).lineLimit(1).truncationMode(.middle)
+            // The selected item (or the zoomed folder), like the Windows summary, also while a scan fills it in.
+            if let item = model.selection ?? model.zoomNode, item !== model.root {
+                Text(selectionSummary(item)).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+            }
+            if model.scanState == .scanning {
+                // The folder being read gives way first when the bar is narrow.
+                Text(model.progress.currentPath).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
             }
             if model.unreadableCount > 0 {
                 Text(model.unreadableCount == 1 && Localization.current == .english
