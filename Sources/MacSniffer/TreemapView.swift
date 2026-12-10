@@ -536,6 +536,12 @@ struct TreemapView: View {
             .focused($focused)
             .focusedSceneValue(\.treemapFocused, focused)
             .focusEffectDisabled()
+            // The map is one drawn canvas, so VoiceOver gets a single element: what it is, the selected tile, and
+            // the keys that move through it, like the Windows map's accessible name and description.
+            .accessibilityElement()
+            .accessibilityLabel(T("Disk usage treemap"))
+            .accessibilityValue(accessibilityValue)
+            .accessibilityHint(T("Use the arrow keys to select a tile, Return to open it, and Space for Quick Look."))
             // ⌘⌫ and ⌘Y are menu commands (MacSnifferApp); Space works while the map has focus.
             .onKeyPress(.space) {
                 guard let node = model.selection else { return .ignored }
@@ -573,6 +579,13 @@ struct TreemapView: View {
             .quickLookPreview(Bindable(model).quickLookURL)
         }
         .clipped()
+    }
+
+    private var accessibilityValue: String {
+        guard let node = model.selection ?? model.zoomNode else { return "" }
+        return node.isDirectory
+            ? "\(node.name), \(formatBytes(node.size)), \(unit(node.fileCount, "file"))"
+            : "\(node.name), \(formatBytes(node.size))"
     }
 
     /// Arrow keys: moves the selection through the cells in paint order.

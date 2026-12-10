@@ -97,6 +97,9 @@ enum Localization {
         "Couldn\u{2019}t move \u{201C}{0}\u{201D} to the Trash. {1}":
             "Не удалось переместить \u{00AB}{0}\u{00BB} в Корзину. {1}",
         // Map and tooltip.
+        "Disk usage treemap": "Карта использования диска",
+        "Use the arrow keys to select a tile, Return to open it, and Space for Quick Look.":
+            "Выбирайте плитки клавишами со стрелками, открывайте клавишей Return, просматривайте клавишей Пробел.",
         "No access": "Нет доступа", "Unavailable": "Нет данных", "just now": "только что",
         "in {0}": "через {0}", "{0} ago": "{0} назад",
         "Can\u{2019}t be read without permission": "Нельзя прочитать без разрешения",
