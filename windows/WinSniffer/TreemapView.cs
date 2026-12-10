@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using static WinSniffer.UiText;
 
@@ -138,6 +139,7 @@ internal sealed class TreemapView : Control
     private bool dropTarget;
 
     /// <summary>Highlights the map while a folder is dragged over the window.</summary>
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool DropTarget
     {
         get => dropTarget;
