@@ -71,6 +71,7 @@ internal sealed class MainWindow : Form
     private bool progressEstimated;
     private long nextSpaceCheck;
     private string scanStatus = "";
+    private string? dropFolder;
 
     public MainWindow(string? startPath)
     {
@@ -185,13 +186,19 @@ internal sealed class MainWindow : Form
         foreach (Control target in new Control[] { this, map })
         {
             target.AllowDrop = true;
-            target.DragEnter += (_, e) => map.DropTarget = AcceptDrop(e);
+            // Resolve the dropped path once per drag: DragOver repeats with every pointer move, and checking a
+            // network path there would stall the window.
+            target.DragEnter += (_, e) =>
+            {
+                dropFolder = cancellation is null ? DropTarget(e.Data) : null;
+                map.DropTarget = AcceptDrop(e);
+            };
             target.DragOver += (_, e) => AcceptDrop(e);
             target.DragLeave += (_, _) => map.DropTarget = false;
             target.DragDrop += (_, e) =>
             {
                 map.DropTarget = false;
-                if (DropTarget(e.Data) is { } folder)
+                if (AcceptDrop(e) && dropFolder is { } folder)
                     StartScan(folder);
             };
         }
@@ -434,7 +441,7 @@ internal sealed class MainWindow : Form
         try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
         catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException)
         {
-            MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, error.Message, "WinSniffer", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         StopWatching();
@@ -442,6 +449,8 @@ internal sealed class MainWindow : Form
         var tokenSource = new CancellationTokenSource();
         cancellation = tokenSource;
         scanPath = path;
+        // The scanned folder in the title bar and taskbar, like "MacSniffer — /path" on the Mac.
+        Text = $"WinSniffer — {path}";
         current = selection = null;
         Volatile.Write(ref scanFocus, focusPath ?? path);
         history.Clear();
@@ -947,7 +956,7 @@ internal sealed class MainWindow : Form
 
     private bool AcceptDrop(DragEventArgs e)
     {
-        bool accepted = cancellation is null && DropTarget(e.Data) is not null;
+        bool accepted = cancellation is null && dropFolder is not null;
         e.Effect = accepted ? DragDropEffects.Link : DragDropEffects.None;
         return accepted;
     }
@@ -1033,6 +1042,7 @@ internal sealed class MainWindow : Form
             driveMenu.Dispose();
             itemMenu.Dispose();
             languageMenu.Dispose();
+            appearanceMenu.Dispose();
         }
         base.Dispose(disposing);
     }

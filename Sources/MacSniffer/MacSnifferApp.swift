@@ -109,6 +109,12 @@ struct SelectionCommands: Commands {
             }
             .keyboardShortcut("y", modifiers: .command)
             .disabled(model.selection.map { !model.isLive($0) } ?? true)
+            // Finder's Copy as Pathname shortcut; Ctrl+C on the Windows map.
+            Button(T("Copy Path")) {
+                if let node = model.selection { FileActions.copyPath(node) }
+            }
+            .keyboardShortcut("c", modifiers: [.command, .option])
+            .disabled(model.selection.map { !model.isLive($0) } ?? true)
         }
     }
 }
