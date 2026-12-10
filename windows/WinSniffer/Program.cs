@@ -7,6 +7,7 @@ internal static class Program
     {
         ApplicationConfiguration.Initialize();
         UiText.LoadLanguage();
+        Theme.Load();
         Application.Run(new MainWindow(args.FirstOrDefault()));
     }
 }

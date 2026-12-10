@@ -6,10 +6,11 @@ namespace WinSniffer;
 
 internal sealed class MainWindow : Form
 {
-    private static readonly Color Chrome = Theme.Chrome;
-    private static readonly Color TextColor = Theme.Text;
-    private static readonly Color Muted = Theme.Muted;
-    private static readonly Color Accent = Color.FromArgb(240, 214, 179); // the sand folder colour
+    private static Color Chrome => Theme.Chrome;
+    private static Color TextColor => Theme.Text;
+    private static Color Muted => Theme.Muted;
+    // The sand folder colour; deepened in light mode so it reads on the pale chrome.
+    private static Color Accent => Theme.Current.IsDark ? Color.FromArgb(240, 214, 179) : Color.FromArgb(150, 104, 62);
     private readonly TreemapView map = new() { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly Button open = Button("Open folder");
     private readonly Button drive = Button("Scan drive ▾");
@@ -19,6 +20,8 @@ internal sealed class MainWindow : Form
     private readonly Button forward = Button("Forward");
     private readonly Button up = Button("Up");
     private readonly Button language = Button("Language ▾");
+    private readonly Button appearance = Button("Appearance ▾");
+    private readonly Label title = Label("WinSniffer");
     private readonly Label depthLabel = Label("Depth");
     private readonly FlowLayoutPanel toolbar = Row(new Padding(12, 6, 12, 6));
     private readonly FlowLayoutPanel breadcrumbs = Row();
@@ -45,6 +48,7 @@ internal sealed class MainWindow : Form
     private readonly ContextMenuStrip driveMenu = new();
     private readonly ContextMenuStrip itemMenu = new();
     private readonly ContextMenuStrip languageMenu = new();
+    private readonly ContextMenuStrip appearanceMenu = new();
     private readonly ToolTip tips = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 175 };
     private readonly List<string> history = [];
@@ -85,7 +89,6 @@ internal sealed class MainWindow : Form
         body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         body.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        var title = Label("WinSniffer");
         title.Font = new Font("Segoe UI Semibold", 15);
         title.ForeColor = Accent;
         title.Margin = new Padding(0, 0, 14, 0);
@@ -102,7 +105,7 @@ internal sealed class MainWindow : Form
         breadcrumbs.WrapContents = false;
         breadcrumbs.Dock = DockStyle.None;
         breadcrumbs.Margin = new Padding(8, 0, 0, 0);
-        toolbar.Controls.AddRange([title, open, drive, refresh, stop, back, forward, up, filter, depthGroup, language, breadcrumbs]);
+        toolbar.Controls.AddRange([title, open, drive, refresh, stop, back, forward, up, filter, depthGroup, language, appearance, breadcrumbs]);
         foreach (Control control in toolbar.Controls)
             control.Anchor = AnchorStyles.Left;
 
@@ -149,6 +152,9 @@ internal sealed class MainWindow : Form
         refresh.Click += (_, _) => Rescan();
         stop.Click += (_, _) => RequestStop();
         language.Click += (_, _) => PickLanguage(ApplyLanguage);
+        appearance.Click += (_, _) => PickAppearance();
+        Theme.Changed += OnThemeChanged;
+        FormClosed += (_, _) => Theme.Changed -= OnThemeChanged;
         back.Click += (_, _) => Travel(historyIndex - 1);
         forward.Click += (_, _) => Travel(historyIndex + 1);
         up.Click += (_, _) => { if (current?.Parent is { } parent) Zoom(parent); };
@@ -173,7 +179,7 @@ internal sealed class MainWindow : Form
         };
         DpiChanged += (_, _) => BeginInvoke(SizeChrome);
         ClientSizeChanged += (_, _) => FitBreadcrumbs();
-        foreach (var menu in new[] { driveMenu, itemMenu, languageMenu })
+        foreach (var menu in new[] { driveMenu, itemMenu, languageMenu, appearanceMenu })
             Theme.Apply(menu);
         // Drop a folder (or a file, for its folder) on the window to scan it, as on the Mac.
         foreach (Control target in new Control[] { this, map })
@@ -206,6 +212,7 @@ internal sealed class MainWindow : Form
             refresh.Text = T("Rescan"); stop.Text = T("Stop");
             back.Text = T("Back"); forward.Text = T("Forward"); up.Text = T("Up");
             language.Text = T("Language ▾");
+            appearance.Text = T("Appearance ▾");
             depthLabel.Text = T("Depth");
             filter.PlaceholderText = T("Highlight by name");
             filter.AccessibleName = T("Highlight tiles by name");
@@ -216,6 +223,58 @@ internal sealed class MainWindow : Form
             UpdateProgress();
             UpdateSummary(current);
         }
+    }
+
+    private void PickAppearance()
+    {
+        if (appearanceMenu.Visible)
+            return;
+        ClearMenuItems(appearanceMenu);
+        foreach (var (code, name) in new[] { ("system", T("Use Windows setting")), ("light", T("Light")), ("dark", T("Dark")) })
+        {
+            var item = new ToolStripMenuItem(name) { Checked = Theme.Appearance == code };
+            item.Click += (_, _) => Theme.SetAppearance(code, save: true);
+            appearanceMenu.Items.Add(item);
+        }
+        appearanceMenu.Show(appearance, new Point(0, appearance.Height));
+    }
+
+    private void OnThemeChanged()
+    {
+        if (IsDisposed)
+            return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(OnThemeChanged);
+            return;
+        }
+        ApplyTheme();
+    }
+
+    /// <summary>Recolours the window, its controls, menus, and the map in the current appearance.</summary>
+    private void ApplyTheme()
+    {
+        SuspendLayout();
+        BackColor = Chrome;
+        ForeColor = TextColor;
+        title.ForeColor = Accent;
+        foreach (var button in new[] { open, drive, refresh, stop, back, forward, up, language, appearance })
+            StyleButton(button);
+        foreach (Control field in new Control[] { filter, depth })
+        {
+            field.BackColor = Theme.Field;
+            field.ForeColor = TextColor;
+        }
+        summary.ForeColor = TextColor;
+        free.ForeColor = activity.ForeColor = Muted;
+        foreach (var menu in new[] { driveMenu, itemMenu, languageMenu, appearanceMenu })
+            Theme.Apply(menu);
+        if (IsHandleCreated)
+            Theme.ApplyFrame(Handle);
+        map.ApplyTheme();
+        UpdateNavigation();
+        ResumeLayout(true);
+        Invalidate(true);
     }
 
     private void PickLanguage(Action apply)
@@ -280,13 +339,19 @@ internal sealed class MainWindow : Form
         var button = new Button
         {
             Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, Height = 32,
-            ForeColor = TextColor, BackColor = Theme.Control, UseVisualStyleBackColor = false,
-            Margin = new Padding(0, 2, 6, 1)
+            UseVisualStyleBackColor = false, Margin = new Padding(0, 2, 6, 1)
         };
+        StyleButton(button);
+        return button;
+    }
+
+    private static void StyleButton(Button button)
+    {
+        button.ForeColor = TextColor;
+        button.BackColor = Theme.Control;
         button.FlatAppearance.BorderColor = Theme.ControlBorder;
         button.FlatAppearance.MouseOverBackColor = Theme.ControlHover;
         button.FlatAppearance.MouseDownBackColor = Theme.ControlBorder;
-        return button;
     }
 
     private static FlowLayoutPanel Row(Padding padding = default) => new()

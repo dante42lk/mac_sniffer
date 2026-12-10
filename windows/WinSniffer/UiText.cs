@@ -17,6 +17,7 @@ internal static class UiText
         ["Rescan"] = "Повторить", ["Stop"] = "Стоп", ["Back"] = "Назад",
         ["Forward"] = "Вперёд", ["Up"] = "Вверх", ["Depth"] = "Глубина",
         ["Language ▾"] = "Язык ▾", ["System language"] = "Язык системы",
+        ["Appearance ▾"] = "Оформление ▾", ["Use Windows setting"] = "Как в Windows", ["Light"] = "Светлое", ["Dark"] = "Тёмное",
         ["Highlight by name"] = "Выделить по имени", ["Highlight tiles by name"] = "Выделить плитки по имени",
         ["Treemap depth"] = "Глубина карты", ["Disk usage treemap"] = "Карта использования диска",
         ["Use the arrow keys to select a tile, Enter to open it, and Shift+F10 for actions."] =

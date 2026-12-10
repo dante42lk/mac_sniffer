@@ -6,37 +6,86 @@ using Microsoft.Win32;
 namespace WinSniffer;
 
 /// <summary>
-/// The dark frosted-glass look shared with MacSniffer (<c>TreemapPalette.dark</c> in
-/// <c>Sources/MacSniffer/TreemapView.swift</c>). WinForms cannot composite against a live DWM blur, so the
-/// map paints the same stand-in backdrop the Mac snapshot renderer uses and lays translucent panes and grain over it.
+/// One appearance of the frosted-glass look shared with MacSniffer (<c>TreemapPalette.dark</c> and
+/// <c>TreemapPalette.light</c> in <c>Sources/MacSniffer/TreemapView.swift</c>). The sand and slate panes are the same
+/// in both; the backdrop, glass tints, rims, chrome, and text change.
+/// </summary>
+internal sealed record Palette(
+    bool IsDark,
+    Color BackdropTop, Color BackdropBottom,
+    Color Chrome, Color Field, Color Control, Color ControlBorder, Color ControlHover, Color Menu,
+    Color Text, Color Muted, Color Disabled,
+    Color FrameTop, Color FrameBottom, Color UnavailableTop, Color UnavailableBottom,
+    int RimAlpha, int HighlightAlpha, Color FolderHoverOutline, Color DimInk, int GrainAlpha);
+
+/// <summary>
+/// The current appearance. WinForms cannot composite against a live DWM blur, so the map paints the same stand-in
+/// backdrop the Mac snapshot renderer uses and lays translucent panes and grain over it.
 /// </summary>
 internal static class Theme
 {
-    // Backdrop behind the panes: the Mac's blurred-desktop stand-in, a diagonal from the top to the bottom colour.
-    public static readonly Color BackdropTop = Rgb(0x292E3D);
-    public static readonly Color BackdropBottom = Rgb(0x171A21);
+    public static readonly Palette Dark = new(
+        IsDark: true,
+        BackdropTop: Rgb(0x292E3D), BackdropBottom: Rgb(0x171A21),
+        // A frosted dark grey between the two backdrop colours.
+        Chrome: Rgb(0x23272F), Field: Rgb(0x1B1E26), Control: Rgb(0x2F343E), ControlBorder: Rgb(0x434957),
+        ControlHover: Rgb(0x3A404C), Menu: Rgb(0x2B2F38),
+        // White at 94 % and 66 % over the chrome, as the Mac label and sublabel.
+        Text: Rgb(0xF2F2F3), Muted: Rgb(0xB4B5B8), Disabled: Rgb(0x7A7D84),
+        // A warm glass tint at 7.5 %, as the Mac's dark frame.
+        FrameTop: Alpha(19, 0xFFDBAD), FrameBottom: Alpha(15, 0xFFDBAD),
+        UnavailableTop: Rgb(0x3A404A), UnavailableBottom: Rgb(0x292D36),
+        RimAlpha: 97, HighlightAlpha: 77, FolderHoverOutline: Alpha(140, 0xFFFFFF),
+        DimInk: Blend(Rgb(0xF2F2F3), Rgb(0x20242E), 0.3), GrainAlpha: 11);
 
-    // Window chrome, a frosted dark grey between the two backdrop colours.
-    public static readonly Color Chrome = Rgb(0x23272F);
-    public static readonly Color Field = Rgb(0x1B1E26);
-    public static readonly Color Control = Rgb(0x2F343E);
-    public static readonly Color ControlBorder = Rgb(0x434957);
-    public static readonly Color ControlHover = Rgb(0x3A404C);
-    public static readonly Color Menu = Rgb(0x2B2F38);
+    public static readonly Palette Light = new(
+        IsDark: false,
+        BackdropTop: Rgb(0xE6EBF2), BackdropBottom: Rgb(0xCCD4E0),
+        // A frosted light grey just above the backdrop, with white fields like the Mac's light controls.
+        Chrome: Rgb(0xECEFF3), Field: Rgb(0xFBFBFC), Control: Rgb(0xF8F9FA), ControlBorder: Rgb(0xC4C9D2),
+        ControlHover: Rgb(0xE1E5EB), Menu: Rgb(0xF6F7F9),
+        // Black at 86 % and about 63 % over the chrome; the muted line keeps 4.5:1 on the unavailable fill.
+        Text: Rgb(0x232427), Muted: Rgb(0x56585D), Disabled: Rgb(0xA4A7AD),
+        // White glass at 34 %, as the Mac's light frame.
+        FrameTop: Alpha(96, 0xFFFFFF), FrameBottom: Alpha(78, 0xFFFFFF),
+        UnavailableTop: Rgb(0xD8DCE3), UnavailableBottom: Rgb(0xCCD1DA),
+        RimAlpha: 51, HighlightAlpha: 217, FolderHoverOutline: Alpha(150, 0x3A3F4A),
+        DimInk: Blend(Rgb(0x232427), Rgb(0xD6DCE5), 0.3), GrainAlpha: 7);
 
-    // Text: white at 94 % and 66 % over the chrome, as the Mac label and sublabel.
-    public static readonly Color Text = Rgb(0xF2F2F3);
-    public static readonly Color Muted = Rgb(0xB4B5B8);
-    public static readonly Color Disabled = Rgb(0x7A7D84);
+    private static readonly string SettingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinSniffer", "appearance.txt");
+
+    /// <summary>"system", "light", or "dark".</summary>
+    public static string Appearance { get; private set; } = "system";
+
+    public static Palette Current { get; private set; } = Dark;
+
+    /// <summary>Raised on the UI thread after <see cref="Current"/> changes.</summary>
+    public static event Action? Changed;
+
+    public static Color BackdropTop => Current.BackdropTop;
+    public static Color BackdropBottom => Current.BackdropBottom;
+    public static Color Chrome => Current.Chrome;
+    public static Color Field => Current.Field;
+    public static Color Control => Current.Control;
+    public static Color ControlBorder => Current.ControlBorder;
+    public static Color ControlHover => Current.ControlHover;
+    public static Color Menu => Current.Menu;
+    public static Color Text => Current.Text;
+    public static Color Muted => Current.Muted;
+    public static Color Disabled => Current.Disabled;
 
     /// <summary>Selection colour: the Windows accent colour, like the Mac uses the system accent.</summary>
-    public static readonly Color Accent = ReadAccent();
+    public static Color Accent { get; private set; } = ReadAccent();
 
-    /// <summary>Link text (breadcrumbs): the accent lifted towards white so it stays legible on the dark chrome.</summary>
-    public static readonly Color Link = Blend(Accent, Color.White, 0.7);
+    /// <summary>Link text (breadcrumbs): the accent moved towards the text colour so it stays legible.</summary>
+    public static Color Link => Current.IsDark ? Blend(Accent, Color.White, 0.7) : Blend(Accent, Color.Black, 0.75);
 
     /// <summary>A reusable low-contrast texture for individual satin panes.</summary>
-    public static readonly TextureBrush Grain = CreateGrain();
+    public static TextureBrush Grain => Current.IsDark ? DarkGrain : LightGrain;
+
+    private static readonly TextureBrush DarkGrain = CreateGrain(Dark.GrainAlpha);
+    private static readonly TextureBrush LightGrain = CreateGrain(Light.GrainAlpha);
 
     public static Color Rgb(int value) => Color.FromArgb(255, Color.FromArgb(value));
 
@@ -48,9 +97,74 @@ internal static class Theme
         (int)Math.Round(foreground.G * opacity + background.G * (1 - opacity)),
         (int)Math.Round(foreground.B * opacity + background.B * (1 - opacity)));
 
-    public static ToolStripRenderer MenuRenderer { get; } = new DarkMenuRenderer();
+    public static ToolStripRenderer MenuRenderer { get; } = new FrostedMenuRenderer();
 
-    /// <summary>Styles a context menu like the dark system menus on the Mac.</summary>
+    /// <summary>Reads the saved choice and starts following the Windows app mode.</summary>
+    public static void Load()
+    {
+        try { SetAppearance(File.ReadAllText(SettingsPath).Trim()); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { SetAppearance("system"); }
+        SystemEvents.UserPreferenceChanged += (_, e) =>
+        {
+            if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or
+                UserPreferenceCategory.VisualStyle)
+            {
+                var accent = ReadAccent();
+                bool accentChanged = accent != Accent;
+                Accent = accent;
+                if (!Update() && accentChanged)
+                    Changed?.Invoke();
+            }
+        };
+    }
+
+    public static void SetAppearance(string appearance, bool save = false)
+    {
+        Appearance = appearance is "light" or "dark" ? appearance : "system";
+        Update();
+        if (!save)
+            return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            File.WriteAllText(SettingsPath, Appearance);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>The palette for a choice; "system" follows the Windows app mode (light or dark apps).</summary>
+    public static Palette Resolve(string appearance, bool systemUsesLight) => appearance switch
+    {
+        "light" => Light,
+        "dark" => Dark,
+        _ => systemUsesLight ? Light : Dark
+    };
+
+    // Applies the resolved palette; true when it changed.
+    private static bool Update()
+    {
+        var palette = Resolve(Appearance, SystemUsesLightApps());
+        if (palette == Current)
+            return false;
+        Current = palette;
+        Changed?.Invoke();
+        return true;
+    }
+
+    private static bool SystemUsesLightApps()
+    {
+        try
+        {
+            return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "AppsUseLightTheme", 1) is not 0;
+        }
+        catch (Exception)
+        {
+            return true; // the Windows default
+        }
+    }
+
+    /// <summary>Styles a context menu like the system menus on the Mac.</summary>
     public static void Apply(ContextMenuStrip menu)
     {
         menu.Renderer = MenuRenderer;
@@ -59,12 +173,12 @@ internal static class Theme
     }
 
     /// <summary>
-    /// Dark title bar in the chrome colour. Each attribute is ignored on Windows versions that lack it.
+    /// Title bar in the chrome colour, dark or light. Each attribute is ignored on Windows versions that lack it.
     /// </summary>
     public static void ApplyFrame(IntPtr handle)
     {
-        int on = 1;
-        _ = DwmSetWindowAttribute(handle, 20, ref on, sizeof(int));       // DWMWA_USE_IMMERSIVE_DARK_MODE
+        int dark = Current.IsDark ? 1 : 0;
+        _ = DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int));     // DWMWA_USE_IMMERSIVE_DARK_MODE
         int caption = ColorTranslator.ToWin32(Chrome);
         _ = DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));  // DWMWA_CAPTION_COLOR (Windows 11)
         int text = ColorTranslator.ToWin32(Text);
@@ -86,9 +200,9 @@ internal static class Theme
         return Rgb(0x0A84FF); // the Mac's dark-mode blue
     }
 
-    private static TextureBrush CreateGrain()
+    private static TextureBrush CreateGrain(int alpha)
     {
-        // Keep bright specks faint against darker slate.
+        // Keep the specks faint against the satin.
         using var bitmap = new Bitmap(64, 64, PixelFormat.Format32bppArgb);
         var random = new Random(17);
         for (int y = 0; y < bitmap.Height; y++)
@@ -96,7 +210,7 @@ internal static class Theme
             for (int x = 0; x < bitmap.Width; x++)
             {
                 int value = random.Next(256) - 128;
-            bitmap.SetPixel(x, y, Color.FromArgb(Math.Abs(value) * 11 / 128, value >= 0 ? Color.White : Color.Black));
+                bitmap.SetPixel(x, y, Color.FromArgb(Math.Abs(value) * alpha / 128, value >= 0 ? Color.White : Color.Black));
             }
         }
         return new TextureBrush(bitmap, WrapMode.Tile);
@@ -105,7 +219,7 @@ internal static class Theme
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
-    private sealed class DarkMenuRenderer() : ToolStripProfessionalRenderer(new DarkMenuColors())
+    private sealed class FrostedMenuRenderer() : ToolStripProfessionalRenderer(new FrostedMenuColors())
     {
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
@@ -121,13 +235,14 @@ internal static class Theme
 
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
-            // The stock check glyph is black; draw a light one on the dark menu.
+            // The stock check glyph is always black; draw one in the text colour.
             TextRenderer.DrawText(e.Graphics, "✓", e.Item.Font, e.ImageRectangle, Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
     }
 
-    private sealed class DarkMenuColors : ProfessionalColorTable
+    // Read on every paint, so an open menu follows an appearance change.
+    private sealed class FrostedMenuColors : ProfessionalColorTable
     {
         public override Color ToolStripDropDownBackground => Menu;
         public override Color ImageMarginGradientBegin => Menu;

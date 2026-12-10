@@ -73,6 +73,18 @@ internal static class Program
             CheckIncrementalChanges(fixture);
             CheckWideFolder(fixture);
             CheckLocalizedText(fixture);
+            Require(Theme.Resolve("system", systemUsesLight: true) == Theme.Light &&
+                Theme.Resolve("system", systemUsesLight: false) == Theme.Dark &&
+                Theme.Resolve("dark", systemUsesLight: true) == Theme.Dark &&
+                Theme.Resolve("light", systemUsesLight: false) == Theme.Light &&
+                Theme.Resolve("unknown", systemUsesLight: true) == Theme.Light,
+                "Appearance follows the choice, or the Windows app mode");
+            foreach (var palette in new[] { Theme.Dark, Theme.Light })
+            {
+                Require(Contrast(palette.Text, palette.Chrome) >= 7 && Contrast(palette.Muted, palette.Chrome) >= 4.5 &&
+                    Contrast(palette.Muted, palette.UnavailableBottom) >= 4.5 && Contrast(palette.Text, palette.Field) >= 7,
+                    $"Readable text in the {(palette.IsDark ? "dark" : "light")} appearance");
+            }
             Require(ShellActions.RunsAsProgram(@"C:\x\Setup.EXE") && ShellActions.RunsAsProgram(@"C:\x\run.ps1") &&
                 ShellActions.RunsAsProgram(@"C:\x\link.lnk") && ShellActions.RunsAsProgram(@"C:\x\tool.exe. ") &&
                 !ShellActions.RunsAsProgram(@"C:\x\notes.txt") && !ShellActions.RunsAsProgram(@"C:\x\README"),
@@ -253,6 +265,22 @@ internal static class Program
         manyTree.SortChanges();
         Require(wide.Children.Count == 10_000 && wide.Files == 10_000 && clock.ElapsedMilliseconds < 2000,
             "Bulk removal from a wide folder is fast");
+    }
+
+    // WCAG contrast ratio between two opaque colours.
+    private static double Contrast(Color first, Color second)
+    {
+        static double Luminance(Color color)
+        {
+            static double Channel(int value)
+            {
+                double c = value / 255.0;
+                return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+            }
+            return 0.2126 * Channel(color.R) + 0.7152 * Channel(color.G) + 0.0722 * Channel(color.B);
+        }
+        double a = Luminance(first), b = Luminance(second);
+        return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
     }
 
     private static void CheckLocalizedText(string path)

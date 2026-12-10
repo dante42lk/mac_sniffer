@@ -110,16 +110,17 @@ internal sealed class TreemapView : Control
     private static readonly ColorBlend Slate = SatinGradient(0x99A6C4, 0x757A9E, 0x524F75);
     private static readonly ColorBlend DimSand = DimGradient(Sand);
     private static readonly ColorBlend DimSlate = DimGradient(Slate);
-    private static readonly Color FrameTop = Theme.Alpha(19, 0xFFDBAD);
-    private static readonly Color FrameBottom = Theme.Alpha(15, 0xFFDBAD);
-    private static readonly Color UnavailableTop = Rgb(0x3A404A);
-    private static readonly Color UnavailableBottom = Rgb(0x292D36);
+    // Glass tints, rims, and ink follow the current appearance; the satin panes are the same in both.
+    private static Color FrameTop => Theme.Current.FrameTop;
+    private static Color FrameBottom => Theme.Current.FrameBottom;
+    private static Color UnavailableTop => Theme.Current.UnavailableTop;
+    private static Color UnavailableBottom => Theme.Current.UnavailableBottom;
     private static readonly ColorBlend HoverGlow = GlowGradient(0xFFF0D4, 26, 67, 31);
     private static readonly ColorBlend UpdateGlow = GlowGradient(0xFFC475, 16, 48, 22);
     private static readonly Color SandInk = Rgb(0x291C12);
     private static readonly Color SlateInk = Rgb(0xF7F8FA);
-    private static readonly Color PaleInk = Theme.Text;
-    private static readonly Color DimInk = Theme.Blend(Theme.Text, Rgb(0x20242E), 0.3);
+    private static Color PaleInk => Theme.Text;
+    private static Color DimInk => Theme.Current.DimInk;
     private readonly ToolTip tooltip = new() { OwnerDraw = true };
     private readonly Font tooltipFont = new("Segoe UI", 9);
     private string tooltipText = "";
@@ -203,6 +204,14 @@ internal sealed class TreemapView : Control
             }
         };
         e.Graphics.FillRectangle(backdrop, e.ClipRectangle);
+    }
+
+    /// <summary>Repaints in the current appearance.</summary>
+    public void ApplyTheme()
+    {
+        BackColor = Theme.BackdropBottom;
+        DismissTooltip();
+        Invalidate();
     }
 
     public void ApplyLanguage()
@@ -323,7 +332,8 @@ internal sealed class TreemapView : Control
             if (cell.Node != hovered || !e.ClipRectangle.IntersectsWith(cell.Bounds))
                 continue;
             using var outline = PaneShape(cell.Bounds, 1);
-            using var pen = new Pen(Color.FromArgb(cell.Node.IsDirectory ? 140 : 230, Color.White), 1.5f);
+            using var pen = new Pen(cell.Node.IsDirectory ? Theme.Current.FolderHoverOutline : Color.FromArgb(230, Color.White),
+                1.5f);
             e.Graphics.DrawPath(pen, outline);
         }
         DrawDropTarget(e.Graphics);
@@ -385,20 +395,21 @@ internal sealed class TreemapView : Control
 
         // A dark hairline rim around every pane, then a bright top edge fading out down the sides, like light
         // catching the rim of a pane of glass.
-        using var rim = new Pen(Color.FromArgb((int)(97 * opacity), Color.Black), 1);
+        using var rim = new Pen(Color.FromArgb((int)(Theme.Current.RimAlpha * opacity), Color.Black), 1);
         graphics.DrawPath(rim, pane);
         if (unavailable)
             return;
         using var inner = PaneShape(bounds, 1.25f);
         float fade = Math.Min(bounds.Height, 46f) / bounds.Height;
+        int edge = (int)(Theme.Current.HighlightAlpha * opacity);
         using var light = new LinearGradientBrush(bounds, Color.White, Color.White, LinearGradientMode.Vertical)
         {
             InterpolationColors = new ColorBlend
             {
                 Colors = fade < 0.999f
-                    ? [Color.FromArgb((int)(77 * opacity), Color.White), Color.FromArgb(0, Color.White),
+                    ? [Color.FromArgb(edge, Color.White), Color.FromArgb(0, Color.White),
                         Color.FromArgb(0, Color.White)]
-                    : [Color.FromArgb((int)(77 * opacity), Color.White), Color.FromArgb(0, Color.White)],
+                    : [Color.FromArgb(edge, Color.White), Color.FromArgb(0, Color.White)],
                 Positions = fade < 0.999f ? [0, fade, 1] : [0, 1]
             }
         };
