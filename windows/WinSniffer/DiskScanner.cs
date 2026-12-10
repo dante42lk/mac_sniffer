@@ -21,7 +21,7 @@ internal sealed class ScanNode(string name, ScanNode? parent, bool isDirectory, 
     public bool IsUpdating { get; init; }
     public bool Detached { get; set; }
     public HardLink? Link { get; set; }
-    public FileTimes Times { get; init; }
+    public FileTimes Times { get; set; }
     public long Bytes { get; set; }
     public long Files { get; set; }
     public long Issues { get; set; }
@@ -192,6 +192,10 @@ internal static class DiskScanner
                     break;
             }
             var attributes = File.GetAttributes(path);
+            // Paths resolve case-insensitively, so after a case-only rename the old spelling still opens the
+            // item. Read it only under its exact on-disk name, or the rename adds a second copy.
+            if (!HasExactName(path))
+                return null;
             var times = new FileTimes(File.GetCreationTimeUtc(path), File.GetLastWriteTimeUtc(path),
                 File.GetLastAccessTimeUtc(path));
             bool directory = attributes.HasFlag(FileAttributes.Directory);
@@ -209,6 +213,15 @@ internal static class DiskScanner
         {
             return null;
         }
+    }
+
+    internal static bool HasExactName(string path)
+    {
+        string name = Path.GetFileName(path);
+        if (Path.GetDirectoryName(path) is null || name.Length == 0)
+            return true;
+        // A wildcard-free lookup finds only this entry and reports its on-disk spelling.
+        return NativeFiles.OnDiskName(path) is not { } actual || actual.Equals(name, StringComparison.Ordinal);
     }
 
     private static void ReadFile(ScanNode node, string path, FileAttributes attributes,
@@ -263,7 +276,7 @@ internal static class DiskScanner
     internal static ScanProgress CreateProgress(ScanNode root, ScanNode activeFolder, string currentPath,
         ScanNode? focused = null, long completed = 0, long discovered = 0)
     {
-        const int maxDepth = 6;
+        const int maxDepth = 8;
         const int maxNodes = 2400;
         var activeBranch = new Dictionary<ScanNode, ScanNode?>();
         for (ScanNode? folder = activeFolder, child = null; folder is not null; child = folder, folder = folder.Parent)
@@ -412,6 +425,37 @@ internal static class NativeFiles
     }
 
     public static SafeFileHandle OpenMetadata(string path) => OpenExtendedMetadata(ExtendedPath(path));
+
+    /// <summary>The entry's name as stored on disk, or null when it cannot be looked up.</summary>
+    public static string? OnDiskName(string path)
+    {
+        if (path.AsSpan().IndexOfAny('*', '?') >= 0)
+            return null;
+        nint search = FindFirstFileEx(ExtendedPath(path), 1 /* FindExInfoBasic */, out var data, 0, 0, 0);
+        if (search == -1)
+            return null;
+        FindClose(search);
+        return data.FileName;
+    }
+
+    // WIN32_FIND_DATAW: FILETIME fields are 4-byte aligned.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 4)]
+    private struct FindData
+    {
+        public uint Attributes;
+        public long Created, Accessed, Written;
+        public uint SizeHigh, SizeLow, Reserved0, Reserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string FileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string AlternateName;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "FindFirstFileExW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern nint FindFirstFileEx(string path, int infoLevel, out FindData data, int searchOp,
+        nint filter, int flags);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindClose(nint search);
 
     public static string ExtendedPath(string path)
     {

@@ -25,7 +25,7 @@ enum VolumeListing {
     static func entries(from candidates: [VolumeCandidate]) -> [VolumeEntry] {
         candidates.filter { $0.isBrowsable && $0.isLocal }.map { volume in
             let name = volume.name.flatMap { $0.isEmpty ? nil : $0 }
-                ?? (volume.url.lastPathComponent.isEmpty ? "Volume" : volume.url.lastPathComponent)
+                ?? (volume.url.lastPathComponent.isEmpty ? T("Volume") : volume.url.lastPathComponent)
             let title = volume.totalBytes.map { "\(name) \u{2014} \(formatBytes($0))" } ?? name
             let isStartup = volume.isRootFileSystem || volume.url.path == "/"
             return VolumeEntry(title: title, scanURL: isStartup ? URL(fileURLWithPath: "/") : volume.url)

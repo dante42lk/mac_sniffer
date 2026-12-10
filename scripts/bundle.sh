@@ -16,6 +16,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>ru</string></array>
     <key>CFBundleExecutable</key><string>MacSniffer</string>
     <key>CFBundleIdentifier</key><string>dev.macsniffer.app</string>
     <key>CFBundleName</key><string>MacSniffer</string>
@@ -27,6 +29,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+# The UI strings live in code (Localization.swift); the .lproj folders tell AppKit which languages the app
+# speaks, so its standard menus and the per-app language setting in System Settings follow.
+for lang in en ru; do
+    mkdir -p "$APP/Contents/Resources/$lang.lproj"
+    printf '"CFBundleName" = "MacSniffer";\n' > "$APP/Contents/Resources/$lang.lproj/InfoPlist.strings"
+done
 
 codesign --force --sign - "$APP"
 echo "$(pwd)/$APP"

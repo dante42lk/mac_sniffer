@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import MacSniffer
 
-@Suite struct VolumeListingTests {
+@Suite(.english) struct VolumeListingTests {
     private func volume(_ path: String, _ name: String?, _ bytes: Int64? = nil, browsable: Bool = true,
                         local: Bool = true, root: Bool = false) -> VolumeCandidate {
         VolumeCandidate(url: URL(fileURLWithPath: path), name: name, totalBytes: bytes, isBrowsable: browsable,

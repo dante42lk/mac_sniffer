@@ -3,7 +3,7 @@ import Testing
 @testable import SnifferCore
 @testable import MacSniffer
 
-@Suite struct RelativeAgeTests {
+@Suite(.english) struct RelativeAgeTests {
     private let now = 2_000_000_000.0
 
     @Test func unavailableAndJustNow() {
@@ -32,7 +32,7 @@ import Testing
 }
 
 @MainActor
-@Suite struct TooltipTextTests {
+@Suite(.english) struct TooltipTextTests {
     private let now = 2_000_000_000.0
 
     @Test func fileLines() {

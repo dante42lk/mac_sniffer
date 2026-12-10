@@ -52,6 +52,7 @@ public final class ScanTreeBuilder {
                 ScanTreeBuilder.copyMetadata(entry, to: dir)
                 children.append(dir)
                 pending[id] = dir
+                progress.directoriesFound += 1
             } else {
                 let file = FileNode(name: entry.name, isDirectory: false, size: entry.size)
                 ScanTreeBuilder.copyMetadata(entry, to: file)

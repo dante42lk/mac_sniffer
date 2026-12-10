@@ -33,7 +33,7 @@ internal sealed class MainWindow : Form
     };
     private readonly NumericUpDown depth = new()
     {
-        Minimum = 1, Maximum = 6, Value = 2, Width = 44, Margin = new Padding(2, 0, 0, 0),
+        Minimum = 1, Maximum = 8, Value = 2, Width = 44, Margin = new Padding(2, 0, 0, 0),
         AccessibleName = "Treemap depth", BackColor = Theme.Field, ForeColor = TextColor
     };
     private readonly Label summary = Label(dock: DockStyle.Fill);
@@ -61,6 +61,8 @@ internal sealed class MainWindow : Form
     private bool spacePending;
     private bool freeKnown;
     private long? freeBytes;
+    private long? totalBytes;
+    private long recycledBytes;
     private int? scanPercent;
     private bool progressEstimated;
     private long nextSpaceCheck;
@@ -143,7 +145,7 @@ internal sealed class MainWindow : Form
         Controls.Add(body);
 
         open.Click += (_, _) => PickFolder();
-        drive.Click += (_, _) => WithError(PickDrive);
+        drive.Click += (_, _) => PickDrive();
         refresh.Click += (_, _) => Rescan();
         stop.Click += (_, _) => RequestStop();
         language.Click += (_, _) => PickLanguage(ApplyLanguage);
@@ -173,6 +175,20 @@ internal sealed class MainWindow : Form
         ClientSizeChanged += (_, _) => FitBreadcrumbs();
         foreach (var menu in new[] { driveMenu, itemMenu, languageMenu })
             Theme.Apply(menu);
+        // Drop a folder (or a file, for its folder) on the window to scan it, as on the Mac.
+        foreach (Control target in new Control[] { this, map })
+        {
+            target.AllowDrop = true;
+            target.DragEnter += (_, e) => map.DropTarget = AcceptDrop(e);
+            target.DragOver += (_, e) => AcceptDrop(e);
+            target.DragLeave += (_, _) => map.DropTarget = false;
+            target.DragDrop += (_, e) =>
+            {
+                map.DropTarget = false;
+                if (DropTarget(e.Data) is { } folder)
+                    StartScan(folder);
+            };
+        }
         ApplyLanguage();
         UpdateNavigation();
 
@@ -291,21 +307,59 @@ internal sealed class MainWindow : Form
             StartScan(dialog.SelectedPath);
     }
 
-    private void PickDrive()
+    private bool drivesLoading;
+
+    private async void PickDrive()
     {
-        if (driveMenu.Visible)
+        if (driveMenu.Visible || drivesLoading)
             return;
 
-        var volumes = DriveInfo.GetDrives();
-        ClearMenuItems(driveMenu);
-        foreach (var volume in volumes)
+        // Labels and sizes can stall on a slow or disconnected drive, so read them off the UI thread.
+        drivesLoading = true;
+        List<(string Path, string Title, bool Ready)> volumes;
+        try
         {
-            string path = volume.Name;
-            driveMenu.Items.Add(path, null, (_, _) => StartScan(path));
+            volumes = await Task.Run(() => DriveInfo.GetDrives().Select(DriveEntry).ToList());
         }
-        if (volumes.Length == 0)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            volumes = [];
+        }
+        finally
+        {
+            drivesLoading = false;
+        }
+        if (IsDisposed || !drive.Enabled)
+            return;
+
+        ClearMenuItems(driveMenu);
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (home.Length > 0)
+        {
+            driveMenu.Items.Add(F("Home folder — {0}", home), null, (_, _) => StartScan(home));
+            driveMenu.Items.Add(new ToolStripSeparator());
+        }
+        foreach (var (path, title, ready) in volumes)
+            driveMenu.Items.Add(title, null, (_, _) => StartScan(path)).Enabled = ready;
+        if (volumes.Count == 0)
             driveMenu.Items.Add(T("No drives available")).Enabled = false;
         driveMenu.Show(drive, new Point(0, drive.Height));
+
+        // "C:\ Windows — 476 GiB", like the Mac's volume menu.
+        static (string Path, string Title, bool Ready) DriveEntry(DriveInfo volume)
+        {
+            try
+            {
+                if (!volume.IsReady)
+                    return (volume.Name, F("{0} not ready", volume.Name), false);
+                string label = volume.VolumeLabel.Length > 0 ? $"{volume.Name}  {volume.VolumeLabel}" : volume.Name;
+                return (volume.Name, $"{label} — {ScanNode.FormatSize(volume.TotalSize)}", true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return (volume.Name, volume.Name, true);
+            }
+        }
     }
 
     private async void StartScan(string path, string? focusPath = null)
@@ -334,6 +388,8 @@ internal sealed class MainWindow : Form
         scanPercent = 0;
         progressEstimated = true;
         freeKnown = false;
+        totalBytes = null;
+        recycledBytes = 0;
         UpdateProgress();
         UpdateFreeSpace();
         nextSpaceCheck = 0;
@@ -428,11 +484,16 @@ internal sealed class MainWindow : Form
         nextSpaceCheck = Environment.TickCount64 + 4000;
         try
         {
-            var available = await Task.Run(() => new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!).AvailableFreeSpace);
+            var (available, total) = await Task.Run(() =>
+            {
+                var volume = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!);
+                return (volume.AvailableFreeSpace, volume.TotalSize);
+            });
             if (!IsDisposed && path == scanPath)
             {
                 freeKnown = true;
                 freeBytes = available;
+                totalBytes = total;
                 UpdateFreeSpace();
             }
         }
@@ -451,8 +512,19 @@ internal sealed class MainWindow : Form
         }
     }
 
-    private void UpdateFreeSpace() => free.Text = !freeKnown ? "" :
-        freeBytes is { } bytes ? F("{0} free", ScanNode.FormatSize(bytes)) : T("Free space unavailable");
+    private void UpdateFreeSpace()
+    {
+        // As on the Mac: what was recycled this session, then free space out of the volume's capacity.
+        string space = !freeKnown ? "" : freeBytes is { } bytes
+            ? totalBytes is { } capacity
+                ? F("{0} free of {1}", ScanNode.FormatSize(bytes), ScanNode.FormatSize(capacity))
+                : F("{0} free", ScanNode.FormatSize(bytes))
+            : T("Free space unavailable");
+        string recycled = recycledBytes > 0
+            ? F("Moved to Recycle Bin: {0} — empty it to free space", ScanNode.FormatSize(recycledBytes))
+            : "";
+        free.Text = recycled.Length > 0 && space.Length > 0 ? $"{recycled}   ·   {space}" : recycled + space;
+    }
 
     private void UpdateProgress()
     {
@@ -497,7 +569,7 @@ internal sealed class MainWindow : Form
             return;
         var requests = new List<(string Path, string Name, ScanNode Parent, ScanNode? Previous)>();
         var rootPath = liveTree.Root.FullPath;
-        foreach (string path in watcher.TakePaths(32))
+        foreach (string path in watcher.TakePaths(512))
         {
             if (Path.GetDirectoryName(path) is { } parentPath &&
                 liveTree.Find(parentPath) is { IsDirectory: true, Skipped: false } parent)
@@ -538,6 +610,12 @@ internal sealed class MainWindow : Form
                 if (watcher.HasPending(update.Path) || !liveTree.Contains(update.Parent) ||
                     liveTree.FindChild(update.Parent, update.Name) != update.Previous)
                     continue;
+                if (update.Previous is { } existing && update.Item is { } fresh &&
+                    liveTree.Update(existing, fresh.Root) is { } updated)
+                {
+                    modified |= updated;
+                    continue;
+                }
                 if (update.Previous is { } previous)
                     modified |= liveTree.Remove(previous);
                 if (update.Item is { } item)
@@ -689,7 +767,10 @@ internal sealed class MainWindow : Form
             return;
         if (node.IsDirectory)
             Zoom(node);
-        else
+        else if (!ShellActions.RunsAsProgram(node.FullPath) ||
+                 MessageBox.Show(this, $"{T("Opening this file runs it as a program.")}\n\n{node.FullPath}",
+                     T("Run program?"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                     MessageBoxDefaultButton.Button2) == DialogResult.Yes)
             WithError(() => ShellActions.OpenFile(node.FullPath));
     }
 
@@ -783,8 +864,10 @@ internal sealed class MainWindow : Form
         if (tree != liveTree || !liveTree.Contains(node) || ShellActions.RecycleIdentity(path, node.IsDirectory) != identity)
             throw new IOException("The item changed while the confirmation was open.");
         ShellActions.Recycle(path);
+        recycledBytes += node.Bytes;
         if (liveTree.Remove(node))
             RefreshTree();
+        UpdateFreeSpace();
         nextSpaceCheck = 0;
     });
 
@@ -795,6 +878,21 @@ internal sealed class MainWindow : Form
         {
             MessageBox.Show(this, T(error.Message), "WinSniffer", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
+    }
+
+    private bool AcceptDrop(DragEventArgs e)
+    {
+        bool accepted = cancellation is null && DropTarget(e.Data) is not null;
+        e.Effect = accepted ? DragDropEffects.Link : DragDropEffects.None;
+        return accepted;
+    }
+
+    private static string? DropTarget(IDataObject? data)
+    {
+        if (data?.GetData(DataFormats.FileDrop) is not string[] { Length: > 0 } paths)
+            return null;
+        string path = paths[0];
+        return Directory.Exists(path) ? path : File.Exists(path) ? Path.GetDirectoryName(path) : null;
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -819,6 +917,42 @@ internal sealed class MainWindow : Form
         {
             RequestStop();
             return true;
+        }
+        // History, parent and depth, matching the Mac's ⌘[, ⌘], ⌘↑ and ⌘− / ⌘=.
+        switch (keyData)
+        {
+            case Keys.Alt | Keys.Left when back.Enabled:
+                Travel(historyIndex - 1);
+                return true;
+            case Keys.Alt | Keys.Right when forward.Enabled:
+                Travel(historyIndex + 1);
+                return true;
+            case Keys.Alt | Keys.Up when up.Enabled && current?.Parent is { } parent:
+                Zoom(parent);
+                return true;
+            case Keys.Control | Keys.OemMinus or Keys.Control | Keys.Subtract when depth.Value > depth.Minimum:
+                depth.Value--;
+                return true;
+            case Keys.Control | Keys.Oemplus or Keys.Control | Keys.Add when depth.Value < depth.Maximum:
+                depth.Value++;
+                return true;
+        }
+        // Actions on the selected tile while the map has focus: Delete recycles (after confirmation), Space
+        // previews and Ctrl+C copies the path, like ⌘⌫, Space and Copy Path on the Mac.
+        if (map.Focused && selection is { } item)
+        {
+            switch (keyData)
+            {
+                case Keys.Delete when cancellation is null && !item.Skipped:
+                    Recycle(item);
+                    return true;
+                case Keys.Space:
+                    Preview(item);
+                    return true;
+                case Keys.Control | Keys.C:
+                    WithError(() => Clipboard.SetText(item.FullPath));
+                    return true;
+            }
         }
         return base.ProcessCmdKey(ref msg, keyData);
     }

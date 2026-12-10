@@ -40,6 +40,30 @@ import Testing
         #expect(t.a.children.count == 1)
     }
 
+    @Test func batchRemovalMatchesOneByOne() {
+        let t = makeTree()
+        let z = FileNode(name: "z", isDirectory: false, size: 7)
+        t.root.addChild(z)
+        // A folder and one of its own files in the same batch: totals still match removing them one at a time.
+        FileNode.removeFromParents([t.x, z, t.a])
+        #expect(t.root.size == 0)
+        #expect(t.root.fileCount == 0)
+        #expect(t.root.children.isEmpty)
+        #expect(t.a.children.map(\.name) == ["y"])
+        #expect(t.a.size == 50)
+        #expect(t.x.parent == nil && z.parent == nil && t.a.parent == nil)
+    }
+
+    @Test func batchRemovalOfManySiblingsIsFast() {
+        let root = FileNode(name: "/r", isDirectory: true)
+        let files = (0..<50_000).map { FileNode(name: "f\($0)", isDirectory: false, size: 1) }
+        root.addChildren(files)
+        let clock = ContinuousClock()
+        let elapsed = clock.measure { FileNode.removeFromParents(Array(files[..<40_000])) }
+        #expect(root.fileCount == 10_000 && root.size == 10_000 && root.children.count == 10_000)
+        #expect(elapsed < .seconds(1))
+    }
+
     @Test func pathJoinsAncestors() {
         let root = FileNode(name: "/tmp/r", isDirectory: true)
         let a = FileNode(name: "a", isDirectory: true)

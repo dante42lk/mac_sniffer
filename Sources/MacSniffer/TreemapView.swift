@@ -242,7 +242,7 @@ private func drawLeafLabel(_ ctx: GraphicsContext, _ cell: TreemapCell, _ palett
     let twoLines = rect.height >= 34
     let name = fitted(ctx, cell.node.name, size: fontSize, weight: .medium, color: ink,
                       maxWidth: maxWidth, middle: true)
-    let sizeLabel = cell.node.isUnreadable && cell.node.size == 0 ? "No access" : formatBytes(cell.node.size)
+    let sizeLabel = cell.node.isUnreadable && cell.node.size == 0 ? T("No access") : formatBytes(cell.node.size)
     let sizeText = twoLines
         ? fitted(ctx, sizeLabel, size: fontSize, weight: .regular,
                  color: ink.opacity(0.7), maxWidth: maxWidth, middle: false)
@@ -547,8 +547,15 @@ struct TreemapView: View {
             .onKeyPress(.leftArrow) { step(forward: false) }
             .onKeyPress(.upArrow) { step(forward: false) }
             .onKeyPress(.return) {
-                guard let node = model.selection, node.isDirectory, !node.isUnreadable else { return .ignored }
-                model.zoom(to: node)
+                // Return zooms into a folder or opens a file, like Enter on Windows.
+                guard let node = model.selection else { return .ignored }
+                if !node.isDirectory {
+                    FileActions.open(node, model: model)
+                } else if !node.isUnreadable {
+                    model.zoom(to: node)
+                } else {
+                    return .ignored
+                }
                 return .handled
             }
             .contextMenu { NodeContextMenu(model: model) }
@@ -642,15 +649,19 @@ struct NodeContextMenu: View {
 
     var body: some View {
         if let node = model.contextMenuTarget {
-            if node !== model.root {
-                Button("Move to Trash…") { FileActions.confirmAndTrash(node, model: model) }
-                    .disabled(model.scanState == .scanning)
+            // Same order as the Windows menu: open first, the destructive action last and set apart.
+            if node.isDirectory {
+                if node !== model.zoomNode { Button(T("Zoom In")) { model.zoom(to: node) } }
+            } else {
+                Button(T("Open")) { FileActions.open(node, model: model) }
             }
-            Button("Reveal in Finder") { FileActions.reveal(node) }
-            Button("Quick Look") { FileActions.quickLook(node, model: model) }
-            Button("Copy Path") { FileActions.copyPath(node) }
-            if node.isDirectory, node !== model.zoomNode {
-                Button("Zoom In") { model.zoom(to: node) }
+            Button(T("Reveal in Finder")) { FileActions.reveal(node) }
+            Button(T("Quick Look")) { FileActions.quickLook(node, model: model) }
+            Button(T("Copy Path")) { FileActions.copyPath(node) }
+            if node !== model.root {
+                Divider()
+                Button(T("Move to Trash\u{2026}")) { FileActions.confirmAndTrash(node, model: model) }
+                    .disabled(model.scanState == .scanning)
             }
         }
     }

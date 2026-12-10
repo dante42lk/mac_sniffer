@@ -43,7 +43,7 @@ internal static class Program
             var overview = DiskScanner.CreateProgress(root, folder, nested).Overview;
             var preview = overview.Children.Single(node => node.Name == "nested").Children.Single();
             var hoverText = TreemapView.DescribeHover(preview, now);
-            Require(hoverText.Contains("Creation: 1 year ago", StringComparison.Ordinal) &&
+            Require(hoverText.Contains("Created: 1 year ago", StringComparison.Ordinal) &&
                 hoverText.Contains("Modified: 2 days ago", StringComparison.Ordinal) &&
                 hoverText.Contains("Accessed: 1 day 14 hours ago", StringComparison.Ordinal),
                 "Display all three filesystem timestamps in the live hover tooltip");
@@ -73,6 +73,10 @@ internal static class Program
             CheckIncrementalChanges(fixture);
             CheckWideFolder(fixture);
             CheckLocalizedText(fixture);
+            Require(ShellActions.RunsAsProgram(@"C:\x\Setup.EXE") && ShellActions.RunsAsProgram(@"C:\x\run.ps1") &&
+                ShellActions.RunsAsProgram(@"C:\x\link.lnk") && ShellActions.RunsAsProgram(@"C:\x\tool.exe. ") &&
+                !ShellActions.RunsAsProgram(@"C:\x\notes.txt") && !ShellActions.RunsAsProgram(@"C:\x\README"),
+                "Programs, scripts, and shortcuts ask before they run");
 
             if (args.Contains("--recycle"))
             {
@@ -140,6 +144,23 @@ internal static class Program
             "Restore a single file and update every ancestor");
         Require(tree.Remove(survivingLink) && tree.Root.Bytes == total && tree.Find(linked)!.Bytes == linkedBytes,
             "Transfer the allocation when the charged link is removed");
+
+        // A write updates the file in place, keeping its node, so selection and history survive.
+        long before = tree.Root.Bytes;
+        var written = tree.Find(separate)!;
+        long writtenBytes = written.Bytes;
+        File.WriteAllBytes(separate, new byte[256 * 1024]);
+        var grown = DiskScanner.ReadItem(separate, watched, changes.Token)!;
+        Require(tree.Update(written, grown.Root) == true && tree.Find(separate) == written &&
+            written.Bytes > writtenBytes && tree.Root.Bytes == before + written.Bytes - writtenBytes,
+            "Update a written file in place");
+
+        // The old spelling still opens the file after a case-only rename; it must read as removed.
+        string renamed = Path.Combine(folder, "SEPARATE.dat");
+        File.Move(separate, renamed);
+        Require(DiskScanner.ReadItem(separate, watched, changes.Token) is null &&
+            DiskScanner.ReadItem(renamed, watched, changes.Token)?.Root.Name == "SEPARATE.dat",
+            "A case-only rename reads only the new spelling");
     }
 
     private static void WaitForPath(FolderChanges changes, string path)
@@ -181,6 +202,17 @@ internal static class Program
             focused.Overview.Children.Single().Name == "frame.png", "Focused scan retains breadcrumbs and local children");
         Require(focused.EstimatedPercent == 40 && (focused with { CompletedFolders = 5 }).EstimatedPercent == 99,
             "Live estimate leaves 100 percent for completed scans");
+
+        // Opening a finished folder off the active branch mid-scan shows that folder and its contents.
+        var done = new ScanNode("Done", root, true) { Bytes = 40 };
+        var report = new ScanNode("report.txt", done, false) { Bytes = 40 };
+        done.Children.Add(report);
+        root.Children.Add(done);
+        var requested = DiskScanner.FindDirectory(root, done.FullPath);
+        var opened = DiskScanner.CreateProgress(root, assets, assets.FullPath, requested).Overview;
+        Require(requested == done && opened.FullPath == done.FullPath && opened.Parent?.FullPath == root.FullPath &&
+            opened.Children.Single().Name == "report.txt" && !opened.IsUpdating,
+            "A folder opened during a scan shows its own contents");
     }
 
     private static void CheckWideFolder(string path)
@@ -206,6 +238,21 @@ internal static class Program
             "The wide-folder index reflects additions before sorting");
         tree.SortChanges();
         Require(root.Children[0] == replacement, "Batch sorting keeps the largest entries first");
+        Require(root.Children.Count == 1001 && !root.Children.Contains(last!) && last!.Detached,
+            "Removed children leave the folder list when the batch is applied");
+
+        // Removing most of a wide folder in one batch stays linear.
+        var wide = new ScanNode("many", null, true, Path.Combine(path, "many"));
+        for (int index = 0; index < 60_000; index++)
+            wide.Children.Add(new ScanNode($"f{index}", wide, false) { Bytes = 1, Files = 1 });
+        wide.Bytes = wide.Files = 60_000;
+        var manyTree = new ScanTree(new ScanResult(wide, false, []));
+        var clock = Stopwatch.StartNew();
+        foreach (var child in wide.Children.Take(50_000).ToList())
+            manyTree.Remove(child);
+        manyTree.SortChanges();
+        Require(wide.Children.Count == 10_000 && wide.Files == 10_000 && clock.ElapsedMilliseconds < 2000,
+            "Bulk removal from a wide folder is fast");
     }
 
     private static void CheckLocalizedText(string path)

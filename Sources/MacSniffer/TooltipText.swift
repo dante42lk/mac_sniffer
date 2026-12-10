@@ -4,13 +4,12 @@ import SnifferCore
 /// How long ago `timestamp` was (or how far ahead it lies) relative to `now`, both seconds since 1970; 0 means the
 /// time is unknown. Ported from the Windows `FormatAge`: two adjacent units, dropping a zero remainder.
 func relativeAge(_ timestamp: Double, now: Double) -> String {
-    guard timestamp > 0 else { return "Unavailable" }
+    guard timestamp > 0 else { return T("Unavailable") }
     let difference = now - timestamp
     let total = Int(abs(difference))   // whole seconds, like TimeSpan's components
-    guard total >= 1 else { return "just now" }
+    guard total >= 1 else { return T("just now") }
     let days = total / 86_400, hours = total / 3600 % 24, minutes = total / 60 % 60, seconds = total % 60
 
-    func unit(_ count: Int, _ name: String) -> String { "\(count) \(name)\(count == 1 ? "" : "s")" }
     func units(_ count: Int, _ name: String, _ remainder: Int, _ next: String) -> String {
         unit(count, name) + (remainder > 0 ? " " + unit(remainder, next) : "")
     }
@@ -20,22 +19,22 @@ func relativeAge(_ timestamp: Double, now: Double) -> String {
     else if hours > 0 { text = units(hours, "hour", minutes, "minute") }
     else if minutes > 0 { text = units(minutes, "minute", seconds, "second") }
     else { text = unit(seconds, "second") }
-    return difference < 0 ? "in " + text : text + " ago"
+    return F(difference < 0 ? "in {0}" : "{0} ago", text)
 }
 
 /// The tooltip's lines: path, size, optional unreadable notes, a blank line, then the three times.
 func tooltipLines(for node: FileNode, now: Double) -> [String] {
     var lines = [node.path,
-                 node.isDirectory ? "\(formatBytes(node.size)) — \(node.fileCount) files" : formatBytes(node.size)]
+                 node.isDirectory ? "\(formatBytes(node.size)) — \(unit(node.fileCount, "file"))" : formatBytes(node.size)]
     if node.isDirectory && node.isUnreadable {
-        lines.append("Can\u{2019}t be read without permission")
+        lines.append(T("Can\u{2019}t be read without permission"))
     } else if node.isDirectory && node.unreadableCount > 0 {
-        lines.append("\(node.unreadableCount) unreadable")
+        lines.append(F("{0} unreadable", node.unreadableCount.formatted(.number.locale(Localization.locale))))
     }
     lines.append("")
-    lines.append("Created: \(relativeAge(node.created, now: now))")
-    lines.append("Modified: \(relativeAge(node.modified, now: now))")
-    lines.append("Accessed: \(relativeAge(node.accessed, now: now))")
+    lines.append(F("Created: {0}", relativeAge(node.created, now: now)))
+    lines.append(F("Modified: {0}", relativeAge(node.modified, now: now)))
+    lines.append(F("Accessed: {0}", relativeAge(node.accessed, now: now)))
     return lines
 }
 

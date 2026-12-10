@@ -1,0 +1,111 @@
+import Foundation
+
+/// The UI languages, matching WinSniffer's `UiText`: English and Russian.
+enum UILanguage: Sendable {
+    case english, russian
+}
+
+/// English source strings with Russian translations, kept in code (like the Windows app) so the strings need no
+/// resource bundle. The language follows the system, including a per-app language set in System Settings or
+/// `-AppleLanguages (ru)`.
+enum Localization {
+    /// Overrides the detected language for the current task (tests).
+    @TaskLocal static var override: UILanguage?
+
+    static let detected: UILanguage =
+        Bundle.preferredLocalizations(from: ["en", "ru"]).first == "ru" ? .russian : .english
+
+    static var current: UILanguage { override ?? detected }
+
+    /// The locale numbers and dates are formatted with: the UI language in the user's region.
+    static var locale: Locale {
+        current == .russian ? Locale(identifier: "ru_" + (Locale.current.region?.identifier ?? "RU")) : Locale.current
+    }
+
+    static let russian: [String: String] = [
+        // Toolbar, menus and empty state.
+        "Back": "Назад", "Forward": "Вперёд", "Up": "Вверх",
+        "Choose Folder\u{2026}": "Выбрать папку\u{2026}", "Scan Disk": "Сканировать диск", "Home": "Домашняя папка",
+        "Rescan": "Повторить", "Stop": "Стоп", "Less Detail": "Меньше деталей", "More Detail": "Больше деталей",
+        "Scan the startup disk, or pick a volume": "Сканировать загрузочный диск или выбрать том",
+        "Show fewer folder levels": "Показать меньше уровней папок",
+        "Show more folder levels": "Показать больше уровней папок",
+        "Filter by name": "Фильтр по имени", "Scan": "Сканировать", "Scan Volume": "Сканировать том",
+        "Volume": "Том", "What do you want to scan?": "Что сканировать?",
+        "OK": "ОК", "Cancel": "Отменить", "Dismiss": "Скрыть",
+        // Full Disk Access.
+        "Some folders can\u{2019}t be read without Full Disk Access.":
+            "Некоторые папки нельзя прочитать без полного доступа к диску.",
+        "Open System Settings": "Открыть Системные настройки",
+        "Full Disk Access granted. Rescan to include the folders that couldn\u{2019}t be read.":
+            "Полный доступ к диску получен. Повторите сканирование, чтобы учесть недоступные папки.",
+        // Status bar.
+        "Estimate from folders discovered so far": "Оценка по уже обнаруженным папкам",
+        "{0} files, {1} scanned \u{2014} {2}": "Файлов: {0}, просканировано {1} \u{2014} {2}",
+        "Scan stopped \u{2014} {0} in {1}": "Сканирование остановлено \u{2014} {0} в {1}",
+        "{0} in {1}": "{0} в {1}",
+        "{0} folders couldn\u{2019}t be read": "Не удалось прочитать папок: {0}",
+        "Changes are no longer followed \u{2014} Rescan to refresh":
+            "Изменения больше не отслеживаются \u{2014} повторите сканирование",
+        "Moved to Trash: {0} \u{2014} empty the Trash to free it":
+            "В Корзине: {0} \u{2014} очистите Корзину, чтобы освободить место",
+        "Free: {0} of {1}": "Свободно: {0} из {1}",
+        "{0} unreadable": "недоступно: {0}",
+        // Context menu and commands.
+        "Run \u{201C}{0}\u{201D}?": "Запустить \u{00AB}{0}\u{00BB}?", "Run": "Запустить",
+        "Opening this file runs it as a program or script.":
+            "При открытии этот файл будет запущен как программа или скрипт.",
+        "Zoom In": "Открыть на карте", "Open": "Открыть", "Reveal in Finder": "Показать в Finder",
+        "Quick Look": "Быстрый просмотр", "Copy Path": "Скопировать путь",
+        "Move to Trash\u{2026}": "Переместить в Корзину\u{2026}", "Move to Trash": "Переместить в Корзину",
+        // Trash confirmation and errors.
+        "Move \u{201C}{0}\u{201D} to the Trash?": "Переместить \u{00AB}{0}\u{00BB} в Корзину?",
+        "{0} in {1}. You can restore it from the Trash.": "{0} в {1}. Объект можно вернуть из Корзины.",
+        " The scan was stopped early, so the real size may be larger.":
+            " Сканирование было остановлено, поэтому настоящий размер может быть больше.",
+        "\u{201C}{0}\u{201D} changed since the scan; rescan first.":
+            "\u{00AB}{0}\u{00BB} изменился после сканирования; повторите сканирование.",
+        "\u{201C}{0}\u{201D} no longer exists on disk. It was removed from the map.":
+            "\u{00AB}{0}\u{00BB} больше нет на диске. Он убран с карты.",
+        "Couldn\u{2019}t move \u{201C}{0}\u{201D} to the Trash. {1}":
+            "Не удалось переместить \u{00AB}{0}\u{00BB} в Корзину. {1}",
+        // Map and tooltip.
+        "No access": "Нет доступа", "Unavailable": "Нет данных", "just now": "только что",
+        "in {0}": "через {0}", "{0} ago": "{0} назад",
+        "Can\u{2019}t be read without permission": "Нельзя прочитать без разрешения",
+        "Created: {0}": "Создан: {0}", "Modified: {0}": "Изменён: {0}", "Accessed: {0}": "Открыт: {0}",
+    ]
+}
+
+/// The UI text for an English source string; untranslated strings stay in English.
+func T(_ english: String) -> String {
+    Localization.current == .russian ? Localization.russian[english] ?? english : english
+}
+
+/// `T` with `{0}`, `{1}`, … replaced by the arguments.
+func F(_ english: String, _ arguments: String...) -> String {
+    var text = T(english)
+    for (index, argument) in arguments.enumerated() {
+        text = text.replacingOccurrences(of: "{\(index)}", with: argument)
+    }
+    return text
+}
+
+/// "1 file", "2 files"; in Russian with the three plural forms ("1 файл", "2 файла", "5 файлов").
+func unit(_ count: Int, _ english: String) -> String {
+    let number = count.formatted(.number.locale(Localization.locale))
+    guard Localization.current == .russian else { return "\(number) \(english)\(count == 1 ? "" : "s")" }
+    let forms: (String, String, String) = switch english {
+    case "file": ("файл", "файла", "файлов")
+    case "folder": ("папка", "папки", "папок")
+    case "year": ("год", "года", "лет")
+    case "day": ("день", "дня", "дней")
+    case "hour": ("час", "часа", "часов")
+    case "minute": ("минута", "минуты", "минут")
+    case "second": ("секунда", "секунды", "секунд")
+    default: (english, english, english)
+    }
+    let tens = count % 100, ones = count % 10
+    let noun = (11...14).contains(tens) ? forms.2 : ones == 1 ? forms.0 : (2...4).contains(ones) ? forms.1 : forms.2
+    return "\(number) \(noun)"
+}

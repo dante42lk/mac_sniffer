@@ -21,11 +21,18 @@ internal sealed class FolderChanges : IDisposable
         watcher = new FileSystemWatcher(path)
         {
             IncludeSubdirectories = true,
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
-            InternalBufferSize = 32 * 1024
+            // Size changes are reported for files only, so a write re-reads that file, never a whole folder.
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Size,
+            InternalBufferSize = 64 * 1024
         };
         watcher.Created += (_, change) => Queue(change.Name, change.FullPath);
         watcher.Deleted += (_, change) => Queue(change.Name, change.FullPath);
+        watcher.Changed += (_, change) =>
+        {
+            // Never re-walk a folder for a change notice; its files report their own sizes.
+            if (!Directory.Exists(change.FullPath))
+                Queue(change.Name, change.FullPath);
+        };
         watcher.Renamed += (_, change) =>
         {
             Queue(change.OldName, change.OldFullPath);
@@ -68,7 +75,7 @@ internal sealed class FolderChanges : IDisposable
         int separator = name.IndexOf(Path.DirectorySeparatorChar);
         if (fullVolume && DiskScanner.IsRecycleBinName(separator < 0 ? name : name[..separator]))
             return;
-        if (pending.TryAdd(path, 0) && Interlocked.Increment(ref pendingCount) > 8192)
+        if (pending.TryAdd(path, 0) && Interlocked.Increment(ref pendingCount) > 65_536)
             Interlocked.Exchange(ref failed, 1);
     }
 

@@ -135,6 +135,20 @@ internal sealed class TreemapView : Control
     private int levels = 2;
     private bool scanning;
     private bool tooltipShown;
+    private bool dropTarget;
+
+    /// <summary>Highlights the map while a folder is dragged over the window.</summary>
+    public bool DropTarget
+    {
+        get => dropTarget;
+        set
+        {
+            if (dropTarget == value)
+                return;
+            dropTarget = value;
+            Invalidate();
+        }
+    }
     private readonly Font[] titleFonts = [new("Segoe UI Semibold", 9), new("Segoe UI Semibold", 8),
         new("Segoe UI Semibold", 7)];
     private readonly Font[] leafFonts = [new("Segoe UI", 10, FontStyle.Bold), new("Segoe UI", 9, FontStyle.Bold),
@@ -255,6 +269,7 @@ internal sealed class TreemapView : Control
             };
             TextRenderer.DrawText(e.Graphics, T(empty), Font, ClientRectangle, Theme.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            DrawDropTarget(e.Graphics);
             return;
         }
 
@@ -311,6 +326,20 @@ internal sealed class TreemapView : Control
             using var pen = new Pen(Color.FromArgb(cell.Node.IsDirectory ? 140 : 230, Color.White), 1.5f);
             e.Graphics.DrawPath(pen, outline);
         }
+        DrawDropTarget(e.Graphics);
+    }
+
+    // The Mac's drop highlight: an accent border with a faint accent wash.
+    private void DrawDropTarget(Graphics graphics)
+    {
+        if (!dropTarget)
+            return;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var shape = PaneShape(Rectangle.Inflate(ClientRectangle, -2, -2), 1.5f);
+        using var wash = new SolidBrush(Color.FromArgb(20, Theme.Accent));
+        graphics.FillPath(wash, shape);
+        using var border = new Pen(Color.FromArgb(180, Theme.Accent), 3);
+        graphics.DrawPath(border, shape);
     }
 
     private void DrawTile(Graphics graphics, MapCell cell)
@@ -567,7 +596,7 @@ internal sealed class TreemapView : Control
 
     internal static string DescribeHover(ScanNode node, DateTime now) =>
         Describe(node) +
-        $"\n\n{T("Creation")}: {FormatAge(node.Times.Created, now)}" +
+        $"\n\n{T("Created")}: {FormatAge(node.Times.Created, now)}" +
         $"\n{T("Modified")}: {FormatAge(node.Times.Modified, now)}" +
         $"\n{T("Accessed")}: {FormatAge(node.Times.Accessed, now)}";
 

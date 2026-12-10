@@ -30,27 +30,27 @@ struct MacSnifferApp: App {
         }
         .commands {
             CommandGroup(after: .newItem) {
-                Button("Choose Folder\u{2026}") { chooseFolder(model) }
+                Button(T("Choose Folder\u{2026}")) { chooseFolder(model) }
                     .keyboardShortcut("o", modifiers: .command)
-                Menu("Scan Volume") {
+                Menu(T("Scan Volume")) {
                     ForEach(VolumeList.shared.entries) { volume in
                         Button(volume.title) { model.startScan(volume.scanURL) }
                     }
                 }
-                Button("Rescan") { model.rescan() }
+                Button(T("Rescan")) { model.rescan() }
                     .keyboardShortcut("r", modifiers: .command).disabled(model.root == nil)
             }
             CommandGroup(after: .toolbar) {
-                Button("Back") { model.goBack() }
+                Button(T("Back")) { model.goBack() }
                     .keyboardShortcut("[", modifiers: .command).disabled(!model.canGoBack)
-                Button("Forward") { model.goForward() }
+                Button(T("Forward")) { model.goForward() }
                     .keyboardShortcut("]", modifiers: .command).disabled(!model.canGoForward)
-                Button("Up") { model.goUp() }
+                Button(T("Up")) { model.goUp() }
                     .keyboardShortcut(.upArrow, modifiers: .command).disabled(!model.canGoUp)
                 Divider()
-                Button("Less Detail") { model.showLessDetail() }
+                Button(T("Less Detail")) { model.showLessDetail() }
                     .keyboardShortcut("-", modifiers: .command).disabled(!model.canShowLessDetail)
-                Button("More Detail") { model.showMoreDetail() }
+                Button(T("More Detail")) { model.showMoreDetail() }
                     .keyboardShortcut("=", modifiers: .command).disabled(!model.canShowMoreDetail)
             }
             SelectionCommands(model: model)
@@ -67,12 +67,12 @@ struct SelectionCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
             Divider()
-            Button("Move to Trash\u{2026}") {
+            Button(T("Move to Trash\u{2026}")) {
                 if let node = model.selection { FileActions.confirmAndTrash(node, model: model) }
             }
             .keyboardShortcut(.delete, modifiers: .command)
             .disabled(treemapFocused != true || !model.canTrashSelection)
-            Button("Quick Look") {
+            Button(T("Quick Look")) {
                 if let node = model.selection { FileActions.quickLook(node, model: model) }
             }
             .keyboardShortcut("y", modifiers: .command)

@@ -77,6 +77,9 @@ enum SnapshotCommand {
                     throw Failure(message: "--size must look like 1400x900")
                 }
                 size = CGSize(width: parts[0], height: parts[1])
+            case let flag where flag.hasPrefix("-") && !flag.hasPrefix("--") && flag.count > 1:
+                // A Cocoa argument-domain default such as `-AppleLanguages (ru)`; AppKit reads it itself.
+                _ = try value(flag)
             default: positional.append(args[i])
             }
             i += 1

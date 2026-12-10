@@ -8,6 +8,9 @@ internal sealed class ScanTree(ScanResult scan)
     private readonly Dictionary<NativeFiles.FileIdentity, List<ScanNode>> links = scan.Links;
     private readonly ConditionalWeakTable<ScanNode, Dictionary<string, ScanNode>> childIndexes = new();
     private readonly HashSet<ScanNode> dirty = [];
+    // Folders with detached children still in their lists; compacted once per batch in SortChanges, so removing
+    // many files from a wide folder costs one pass instead of one list search per file.
+    private readonly HashSet<ScanNode> compact = [];
 
     public bool Contains(ScanNode node)
     {
@@ -46,14 +49,17 @@ internal sealed class ScanTree(ScanResult scan)
             {
                 var index = new Dictionary<string, ScanNode>(folder.Children.Count, StringComparer.Ordinal);
                 foreach (var child in folder.Children)
-                    index.TryAdd(child.Name, child);
+                {
+                    if (!child.Detached)
+                        index.TryAdd(child.Name, child);
+                }
                 return index;
             }).GetValueOrDefault(name);
         }
 
         foreach (var child in parent.Children)
         {
-            if (child.Name.Equals(name, StringComparison.Ordinal))
+            if (!child.Detached && child.Name.Equals(name, StringComparison.Ordinal))
                 return child;
         }
         return null;
@@ -61,17 +67,14 @@ internal sealed class ScanTree(ScanResult scan)
 
     public bool Remove(ScanNode node)
     {
-        if (node == Root || node.Parent is not { } parent || !Contains(node) || !parent.Children.Remove(node))
+        if (node == Root || node.Parent is not { } parent || !Contains(node))
             return false;
 
         node.Detached = true;
+        compact.Add(parent);
+        // Names in one folder are unique (Add refuses a second), so no other child can take this index entry.
         if (childIndexes.TryGetValue(parent, out var index) && index.GetValueOrDefault(node.Name) == node)
-        {
             index.Remove(node.Name);
-            if (index.Count < parent.Children.Count &&
-                parent.Children.Find(child => child.Name.Equals(node.Name, StringComparison.Ordinal)) is { } duplicate)
-                index.Add(duplicate.Name, duplicate);
-        }
         Adjust(parent, -node.Bytes, -node.Files, -node.Issues);
         if (links.Count > 0)
         {
@@ -130,6 +133,22 @@ internal sealed class ScanTree(ScanResult scan)
         return true;
     }
 
+    /// <summary>
+    /// Updates a file in place from a fresh read of the same path, so a write keeps its tile, selection and
+    /// history. Returns null when the item must be replaced instead (a folder, a type change, or a hard link).
+    /// </summary>
+    public bool? Update(ScanNode node, ScanNode fresh)
+    {
+        if (node.IsDirectory || fresh.IsDirectory || node.Link is not null || fresh.Link is not null ||
+            node.Unreadable || fresh.Unreadable || node.Skipped != fresh.Skipped || !Contains(node))
+            return null;
+        bool changed = node.Times != fresh.Times || node.Bytes != fresh.Bytes;
+        node.Times = fresh.Times;
+        if (fresh.Bytes != node.Bytes)
+            Adjust(node, fresh.Bytes - node.Bytes, 0, 0);
+        return changed;
+    }
+
     private void Adjust(ScanNode? node, long bytes, long files, long issues)
     {
         for (; node is not null; node = node.Parent)
@@ -145,6 +164,9 @@ internal sealed class ScanTree(ScanResult scan)
     // Keep path lookups current during a batch and sort each affected directory before relayout.
     public void SortChanges()
     {
+        foreach (var folder in compact)
+            folder.Children.RemoveAll(static child => child.Detached);
+        compact.Clear();
         foreach (var node in dirty)
         {
             if (Contains(node))

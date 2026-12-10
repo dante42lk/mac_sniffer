@@ -22,6 +22,8 @@ import Testing
         #expect(b.progress.bytes == 15)
         #expect(b.progress.files == 2)
         #expect(b.progress.directories == 2)
+        #expect(b.progress.directoriesFound == 2)
+        #expect(b.progress.estimatedPercent == 99)
     }
 
     @Test func builderMarksUnreadable() {

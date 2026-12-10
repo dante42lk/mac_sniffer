@@ -27,7 +27,9 @@ internal static class UiText
         ["Stopped · partial results"] = "Остановлено · неполные результаты",
         ["Scan progress"] = "Ход сканирования", ["Estimated scan progress"] = "Примерный ход сканирования",
         ["Estimate from folders discovered so far"] = "Оценка по уже обнаруженным папкам",
-        ["{0} free"] = "Свободно: {0}", ["Free space unavailable"] = "Не удалось узнать свободное место",
+        ["{0} free"] = "Свободно: {0}", ["{0} free of {1}"] = "Свободно: {0} из {1}",
+        ["Moved to Recycle Bin: {0} — empty it to free space"] = "В корзине: {0} — очистите её, чтобы освободить место",
+        ["Home folder — {0}"] = "Домашняя папка — {0}", ["{0} not ready"] = "{0} не готов", ["Free space unavailable"] = "Не удалось узнать свободное место",
         ["Live updates unavailable · Rescan to refresh"] = "Автообновление недоступно · повторите сканирование",
         ["Stopped · partial results · Live updates unavailable"] = "Остановлено · неполные результаты · автообновление недоступно",
         ["{0} allocated"] = "Занято: {0}", ["{0:N0} unreadable"] = "Недоступно: {0:N0}",
@@ -35,6 +37,8 @@ internal static class UiText
         ["Unreadable"] = "Недоступно", ["Skipped"] = "Пропущено",
         ["Link, mount point, or cloud placeholder skipped"] = "Ссылка, точка подключения или облачный файл пропущены",
         ["Open in treemap"] = "Открыть на карте", ["Open file"] = "Открыть файл",
+        ["Opening this file runs it as a program."] = "При открытии этот файл будет запущен как программа.",
+        ["Run program?"] = "Запустить программу?",
         ["Show in File Explorer"] = "Показать в Проводнике",
         ["Preview"] = "Предпросмотр", ["Copy path"] = "Копировать путь",
         ["Move to Recycle Bin…"] = "Переместить в корзину…", ["Move to Recycle Bin"] = "Переместить в корзину",
@@ -56,7 +60,7 @@ internal static class UiText
         ["Links and mounted folders are skipped"] = "Ссылки и подключённые папки пропускаются",
         ["Windows denied access or could not read this folder"] = "Windows отказала в доступе или не смогла прочитать папку",
         ["This folder has no items to display"] = "В этой папке нечего показать",
-        ["Creation"] = "Создан", ["Modified"] = "Изменён", ["Accessed"] = "Открыт",
+        ["Created"] = "Создан", ["Modified"] = "Изменён", ["Accessed"] = "Открыт",
         ["Unavailable"] = "Нет данных", ["just now"] = "только что",
         ["in {0}"] = "через {0}", ["{0} ago"] = "{0} назад"
     };

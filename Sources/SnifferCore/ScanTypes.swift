@@ -44,9 +44,19 @@ public struct DirectoryListing: Sendable, Equatable {
 public struct ScanProgress: Sendable, Equatable {
     public var bytes: Int64 = 0
     public var files: Int = 0
+    /// Directories listed so far.
     public var directories: Int = 0
+    /// Directories known so far: the root plus every folder seen in a listing. Grows as the walk goes deeper.
+    public var directoriesFound: Int = 1
     public var currentPath: String = ""
     public init() {}
+
+    /// Rough completion from the folders listed out of those discovered so far, like the Windows estimate.
+    /// Capped at 99: only the finished scan is 100.
+    public var estimatedPercent: Int {
+        guard directoriesFound > 0 else { return 0 }
+        return min(99, directories * 100 / directoriesFound)
+    }
 }
 
 /// Identity of a multiply-linked file: device and inode.

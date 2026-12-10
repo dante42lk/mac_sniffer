@@ -29,7 +29,7 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
 }
 
 @MainActor
-@Suite struct AppModelTests {
+@Suite(.english) struct AppModelTests {
     @Test func scanPopulatesTree() async throws {
         let dir = try makeTree()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -231,6 +231,29 @@ private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Doubl
         #expect(root.fileCount == 1)
         #expect(root.children.map(\.name) == ["only-b.bin"])
         #expect(model.progress.files == 1)
+    }
+
+    @Test func foldersOpenWhileScanning() async throws {
+        let dir = try makeTree(dirs: 2_000)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = AppModel()
+        model.startScan(dir)
+        var folder: FileNode?
+        while folder == nil, model.scanState == .scanning {
+            await Task.yield()
+            folder = model.root?.children.first { $0.name == "d0" }
+        }
+        let d0 = try #require(folder)
+        try #require(model.scanState == .scanning)
+        model.zoom(to: d0)
+        #expect(model.zoomNode === d0)
+        #expect(model.canGoBack)
+        // The folder keeps filling in as its listing arrives, and the zoom survives the rest of the scan.
+        #expect(await waitFor(model, [.finished], timeout: 20))
+        #expect(model.zoomNode === d0)
+        #expect(d0.children.contains { $0.name == "e" && $0.size > 0 })
+        model.goBack()
+        #expect(model.zoomNode === model.root)
     }
 
     @Test func trashRefusedWhileScanning() async throws {

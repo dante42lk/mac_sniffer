@@ -10,6 +10,17 @@ internal static class ShellActions
     private static readonly Guid ShellItemId = typeof(IShellItem).GUID;
     private static readonly Guid TransferSourceId = typeof(ITransferSource).GUID;
 
+    // Types Windows runs instead of showing: PATHEXT defaults plus installers, shortcuts, and script hosts.
+    private static readonly HashSet<string> ProgramExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".com", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msc", ".ps1", ".psm1",
+        ".lnk", ".url", ".pif", ".scr", ".cpl", ".msi", ".msp", ".mst", ".hta", ".reg", ".jar", ".appref-ms",
+        ".application", ".scf", ".settingcontent-ms", ".appx", ".msix", ".appxbundle", ".msixbundle",
+    };
+
+    /// True when opening the file runs it (or what it points to) rather than showing it.
+    public static bool RunsAsProgram(string path) => ProgramExtensions.Contains(Path.GetExtension(path.TrimEnd(' ', '.')));
+
     public static void OpenFile(string path)
     {
         var attributes = File.GetAttributes(path);

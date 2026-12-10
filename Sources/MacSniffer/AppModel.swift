@@ -308,7 +308,7 @@ enum FullDiskAccessBannerKind: Equatable {
         let statted = lstat(node.path, &st) == 0
         // Only a path that is gone is left to the trasher (ghost handling); any other stat failure is unverifiable.
         if statted ? Self.changedSinceScan(node, st) : errno != ENOENT {
-            lastError = "\u{201C}\(node.name)\u{201D} changed since the scan; rescan first."
+            lastError = F("\u{201C}{0}\u{201D} changed since the scan; rescan first.", node.name)
             return
         }
         do {
@@ -316,9 +316,9 @@ enum FullDiskAccessBannerKind: Equatable {
         } catch {
             if Self.isNoSuchFile(error) {
                 removeFromTree(node)
-                lastError = "\u{201C}\(node.name)\u{201D} no longer exists on disk. It was removed from the map."
+                lastError = F("\u{201C}{0}\u{201D} no longer exists on disk. It was removed from the map.", node.name)
             } else {
-                lastError = "Couldn\u{2019}t move \u{201C}\(node.name)\u{201D} to the Trash. \(error.localizedDescription)"
+                lastError = F("Couldn\u{2019}t move \u{201C}{0}\u{201D} to the Trash. {1}", node.name, error.localizedDescription)
             }
             return
         }
@@ -331,6 +331,18 @@ enum FullDiskAccessBannerKind: Equatable {
     /// `recordsHistory` false (live removals): a removed zoom folder falls back to its parent without a
     /// history entry. `bumpsRevision` false lets a batch bump `treeRevision` once.
     private func removeFromTree(_ node: FileNode, recordsHistory: Bool = true, bumpsRevision: Bool = true) {
+        removeFromTree([node], recordsHistory: recordsHistory, bumpsRevision: bumpsRevision)
+    }
+
+    private func removeFromTree(_ nodes: [FileNode], recordsHistory: Bool = true, bumpsRevision: Bool = true) {
+        // Clears every reference first, while the tree is still whole, then detaches all nodes in one pass.
+        for node in nodes { releaseReferences(to: node, recordsHistory: recordsHistory) }
+        FileNode.removeFromParents(nodes)
+        if let root, unreadableCount != root.unreadableCount { unreadableCount = root.unreadableCount }
+        if bumpsRevision { treeRevision += 1 }
+    }
+
+    private func releaseReferences(to node: FileNode, recordsHistory: Bool) {
         if let zoom = zoomNode, zoom.isDescendant(of: node), let parent = node.parent {
             if recordsHistory { history.visit(parent) }
             zoomNode = parent
@@ -342,9 +354,6 @@ enum FullDiskAccessBannerKind: Equatable {
             let path = node.path
             if previewed == path || previewed.hasPrefix(path + "/") { quickLookURL = nil }
         }
-        node.removeFromParent()
-        if let root, unreadableCount != root.unreadableCount { unreadableCount = root.unreadableCount }
-        if bumpsRevision { treeRevision += 1 }
     }
 
     // MARK: - Live changes
@@ -401,12 +410,19 @@ enum FullDiskAccessBannerKind: Equatable {
 
         var applied = false
         var folders: [(parent: FileNode, path: String)] = []
-        for change in changes.plan(for: paths) {
+        let plan = changes.plan(for: paths)
+        // Removals first and together: a remove never depends on an addition, and a later rename or addition
+        // must not see a name that is about to go.
+        var removals: [FileNode] = []
+        for case .remove(let node) in plan where node !== root && isLive(node) { removals.append(node) }
+        if !removals.isEmpty {
+            removeFromTree(removals, recordsHistory: false, bumpsRevision: false)
+            applied = true
+        }
+        for change in plan {
             switch change {
-            case .remove(let node):
-                guard node !== root, isLive(node) else { continue }
-                removeFromTree(node, recordsHistory: false, bumpsRevision: false)
-                applied = true
+            case .remove:
+                continue
             case .rename(let node, let name):
                 guard isLive(node), let parent = node.parent, !Self.hasChild(parent, named: name) else { continue }
                 node.rename(to: name)
@@ -509,8 +525,8 @@ enum FullDiskAccessBannerKind: Equatable {
         if let parent = zoomNode?.parent { zoom(to: parent) }
     }
 
-    /// Re-reads free space off the main thread; ignored if a new scan started meanwhile.
-    /// Re-reads the scanned volume's free space off the main thread; called once a second by the window.
+    /// Re-reads the scanned volume's free space off the main thread; ignored if a new scan started meanwhile.
+    /// Called every few seconds by the window and after a trash.
     func refreshVolumeCapacity() {
         guard let url = rootURL else { return }
         let token = generation

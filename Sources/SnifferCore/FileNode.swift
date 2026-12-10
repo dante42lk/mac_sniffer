@@ -84,6 +84,28 @@ public final class FileNode {
         parent.propagate(sizeDelta: -size, countDelta: -fileCount, unreadableDelta: -unreadableCount)
     }
 
+    /// Same result as calling `removeFromParent` on each node, but filters each parent's children once, so
+    /// removing many files from a wide folder costs one pass instead of one per file.
+    public static func removeFromParents(_ nodes: [FileNode]) {
+        var removed: [ObjectIdentifier: (parent: FileNode, ids: Set<ObjectIdentifier>)] = [:]
+        for node in nodes {
+            guard let parent = node.parent else { continue }
+            removed[ObjectIdentifier(parent), default: (parent, [])].ids.insert(ObjectIdentifier(node))
+        }
+        for (parent, ids) in removed.values {
+            var sizeDelta: Int64 = 0, countDelta = 0, unreadableDelta = 0
+            parent.children.removeAll { child in
+                guard ids.contains(ObjectIdentifier(child)) else { return false }
+                sizeDelta -= child.size
+                countDelta -= child.fileCount
+                unreadableDelta -= child.unreadableCount
+                child.parent = nil
+                return true
+            }
+            parent.propagate(sizeDelta: sizeDelta, countDelta: countDelta, unreadableDelta: unreadableDelta)
+        }
+    }
+
     /// Changes the name in place, e.g. after a case-only rename on disk. Sizes are unaffected.
     public func rename(to newName: String) {
         name = newName
