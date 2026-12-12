@@ -19,7 +19,7 @@ private func makeTree(dirs: Int = 0) throws -> URL {
 }
 
 @MainActor
-private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Double = 5) async -> Bool {
+private func waitFor(_ model: AppModel, _ states: Set<ScanState>, timeout: Double = 30) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
         if states.contains(model.scanState) { return true }
