@@ -73,6 +73,7 @@ internal static class Program
             CheckIncrementalChanges(fixture);
             CheckWideFolder(fixture);
             CheckLocalizedText(fixture);
+            CheckUpdates();
             Require(Theme.Resolve("system", systemUsesLight: true) == Theme.Light &&
                 Theme.Resolve("system", systemUsesLight: false) == Theme.Dark &&
                 Theme.Resolve("dark", systemUsesLight: true) == Theme.Dark &&
@@ -267,6 +268,60 @@ internal static class Program
         manyTree.SortChanges();
         Require(wide.Children.Count == 10_000 && wide.Files == 10_000 && clock.ElapsedMilliseconds < 2000,
             "Bulk removal from a wide folder is fast");
+    }
+
+    private static void CheckUpdates()
+    {
+        static AppVersion Version(string text) => AppVersion.Parse(text) ?? throw new InvalidOperationException(text);
+        Require(Version("1.2.0-rc.2").CompareTo(Version("1.2.0-rc.10")) < 0 && Version("1.2.0-rc.10").CompareTo(Version("1.2.0")) < 0 &&
+            Version("1.10.0").CompareTo(Version("1.9.9")) > 0 && Version("1.2.0+abc").ToString() == "1.2.0" &&
+            AppVersion.Parse("1.2") is null && AppVersion.Parse("1.2.0-beta") is null, "Order release and candidate versions");
+
+        static string Release(string tag, bool preview, bool draft = false, string host = "https://github.com/dante42lk/mac_sniffer") =>
+            $$"""{"tag_name":"{{tag}}","prerelease":{{(preview ? "true" : "false")}},"draft":{{(draft ? "true" : "false")}},"assets":[""" +
+            string.Join(',', new[] { $"WinSniffer-{tag["windows-v".Length..]}-win-x64.zip", "SHA256SUMS.txt" }.Select(name =>
+                $$"""{"name":"{{name}}","browser_download_url":"{{host}}/releases/download/{{tag}}/{{name}}"}""")) + "]}";
+        string listing = "[" + string.Join(',', Release("windows-v1.1.1", false), Release("windows-v1.2.0-rc.2", true),
+            Release("windows-v1.3.0", false, draft: true), Release("windows-v9.0.0", false, host: "https://example.com"),
+            """{"tag_name":"mac-v8.0.0","prerelease":false,"draft":false,"assets":[]}""") + "]";
+        Require(Updater.Choose(listing, candidates: false, "win-x64")?.Version == Version("1.1.1"), "Latest channel skips candidates, drafts, and foreign files");
+        Require(Updater.Choose(listing, candidates: true, "win-x64")?.Version == Version("1.2.0-rc.2"), "Candidate channel picks the candidate");
+        Require(Updater.Choose("[" + Release("windows-v1.2.0-rc.2", true) + "," + Release("windows-v1.2.0", false) + "]", true, "win-x64")?.Version ==
+            Version("1.2.0"), "Candidate channel moves on to the full release");
+        Require(Updater.Choose(listing, true, "win-arm64") is null, "A release without this architecture is not offered");
+
+        string folder = Directory.CreateTempSubdirectory("WinSniffer-update-check-").FullName;
+        try
+        {
+            string executable = Path.Combine(folder, "Renamed.exe"), archive = Path.Combine(folder, "update.zip");
+            File.WriteAllText(executable, "old");
+            using (var zip = System.IO.Compression.ZipFile.Open(archive, System.IO.Compression.ZipArchiveMode.Create))
+            using (var writer = new StreamWriter(zip.CreateEntry("WinSniffer.exe").Open()))
+                writer.Write("new");
+            string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(archive))).ToLowerInvariant();
+            Updater.Verify(archive, "a.zip", $"{hash}  a.zip\r\n");
+            bool refused = false;
+            try { Updater.Verify(archive, "a.zip", $"{new string('0', 64)}  a.zip\n{hash}  b.zip\n"); }
+            catch (InvalidDataException) { refused = true; }
+            Require(refused, "Refuse a download whose checksum does not match");
+            Updater.Replace(archive, executable);
+            Require(File.ReadAllText(executable) == "new" && File.ReadAllText(executable + ".old") == "old" &&
+                !File.Exists(executable + ".new"), "Swap the new version in");
+            Updater.CleanUpAsync(executable).GetAwaiter().GetResult();
+            Require(!File.Exists(executable + ".old") && File.Exists(executable), "Remove the previous version after an update");
+
+            File.Delete(archive);
+            using (var zip = System.IO.Compression.ZipFile.Open(archive, System.IO.Compression.ZipArchiveMode.Create))
+                zip.CreateEntry("other.txt");
+            refused = false;
+            try { Updater.Replace(archive, executable); }
+            catch (InvalidDataException) { refused = true; }
+            Require(refused && File.ReadAllText(executable) == "new", "A bad archive leaves the app in place");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     // WCAG contrast ratio between two opaque colours.

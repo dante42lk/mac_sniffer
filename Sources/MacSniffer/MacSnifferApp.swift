@@ -25,6 +25,8 @@ struct MacSnifferApp: App {
     @State private var model = AppModel()
     @AppStorage(Localization.choiceKey) private var language = "system"
     @AppStorage("Appearance") private var appearance = "system"
+    @AppStorage(Updater.channelKey) private var channel = Updater.defaultChannel
+    private let updates = UpdateController.shared
 
     var body: some Scene {
         WindowGroup {
@@ -34,6 +36,22 @@ struct MacSnifferApp: App {
                 .onChange(of: appearance, initial: true) { _, choice in NSApp.appearance = Self.appearance(choice) }
         }
         .commands {
+            CommandGroup(after: .appInfo) {
+                // Like the Windows toolbar's Updates menu. Picking a channel checks it right away.
+                Menu(T("Updates")) {
+                    Button(updates.status ?? T("Check for Updates\u{2026}")) { updates.check(candidates: channel == "candidate") }
+                        .disabled(updates.status != nil)
+                    Picker(T("Updates"), selection: Binding(get: { channel }, set: { choice in
+                        channel = choice
+                        updates.check(candidates: choice == "candidate")
+                    })) {
+                        Text(T("Latest Release")).tag("latest")
+                        Text(T("Release Candidates")).tag("candidate")
+                    }
+                    .pickerStyle(.inline).labelsHidden().disabled(updates.status != nil)
+                    Link(T("Open Releases Page"), destination: URL(string: Updater.releasesPage)!)
+                }
+            }
             CommandGroup(after: .newItem) {
                 Button(T("Choose Folder\u{2026}")) { chooseFolder(model) }
                     .keyboardShortcut("o", modifiers: .command)

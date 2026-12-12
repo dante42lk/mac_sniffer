@@ -21,6 +21,7 @@ internal sealed class MainWindow : Form
     private readonly Button up = Button("Up");
     private readonly Button language = Button("Language ▾");
     private readonly Button appearance = Button("Appearance ▾");
+    private readonly Button updates = Button("Updates ▾");
     private readonly Label title = Label("WinSniffer");
     private readonly Label depthLabel = Label("Depth");
     private readonly FlowLayoutPanel toolbar = Row(new Padding(12, 6, 12, 6));
@@ -49,6 +50,9 @@ internal sealed class MainWindow : Form
     private readonly ContextMenuStrip itemMenu = new();
     private readonly ContextMenuStrip languageMenu = new();
     private readonly ContextMenuStrip appearanceMenu = new();
+    private readonly ContextMenuStrip updatesMenu = new();
+    private readonly CancellationTokenSource closing = new();
+    private bool updating;
     private readonly ToolTip tips = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 175 };
     private readonly List<string> history = [];
@@ -106,7 +110,7 @@ internal sealed class MainWindow : Form
         breadcrumbs.WrapContents = false;
         breadcrumbs.Dock = DockStyle.None;
         breadcrumbs.Margin = new Padding(8, 0, 0, 0);
-        toolbar.Controls.AddRange([title, open, drive, refresh, stop, back, forward, up, filter, depthGroup, language, appearance, breadcrumbs]);
+        toolbar.Controls.AddRange([title, open, drive, refresh, stop, back, forward, up, filter, depthGroup, language, appearance, updates, breadcrumbs]);
         foreach (Control control in toolbar.Controls)
             control.Anchor = AnchorStyles.Left;
 
@@ -154,6 +158,7 @@ internal sealed class MainWindow : Form
         stop.Click += (_, _) => RequestStop();
         language.Click += (_, _) => PickLanguage(ApplyLanguage);
         appearance.Click += (_, _) => PickAppearance();
+        updates.Click += (_, _) => PickUpdates();
         Theme.Changed += OnThemeChanged;
         FormClosed += (_, _) => Theme.Changed -= OnThemeChanged;
         back.Click += (_, _) => Travel(historyIndex - 1);
@@ -166,7 +171,7 @@ internal sealed class MainWindow : Form
         map.SelectionChanged += node => { selection = node; UpdateSummary(current); };
         timer.Tick += (_, _) => Tick();
         timer.Start();
-        FormClosing += (_, _) => cancellation?.Cancel();
+        FormClosing += (_, _) => { cancellation?.Cancel(); closing.Cancel(); };
         Shown += (_, _) =>
         {
             SizeChrome();
@@ -180,7 +185,7 @@ internal sealed class MainWindow : Form
         };
         DpiChanged += (_, _) => BeginInvoke(SizeChrome);
         ClientSizeChanged += (_, _) => FitBreadcrumbs();
-        foreach (var menu in new[] { driveMenu, itemMenu, languageMenu, appearanceMenu })
+        foreach (var menu in new[] { driveMenu, itemMenu, languageMenu, appearanceMenu, updatesMenu })
             Theme.Apply(menu);
         // Drop a folder (or a file, for its folder) on the window to scan it, as on the Mac.
         foreach (Control target in new Control[] { this, map })
@@ -220,6 +225,8 @@ internal sealed class MainWindow : Form
             back.Text = T("Back"); forward.Text = T("Forward"); up.Text = T("Up");
             language.Text = T("Language ▾");
             appearance.Text = T("Appearance ▾");
+            if (!updating)
+                updates.Text = T("Updates ▾");
             depthLabel.Text = T("Depth");
             filter.PlaceholderText = T("Highlight by name");
             filter.AccessibleName = T("Highlight tiles by name");
@@ -246,6 +253,109 @@ internal sealed class MainWindow : Form
         appearanceMenu.Show(appearance, new Point(0, appearance.Height));
     }
 
+    private void PickUpdates()
+    {
+        if (updatesMenu.Visible || updating)
+            return;
+        ClearMenuItems(updatesMenu);
+        updatesMenu.Items.Add(new ToolStripMenuItem(F("Version {0}", Updater.Current?.ToString() ?? T("unknown"))) { Enabled = false });
+        var check = new ToolStripMenuItem(T("Check for updates…"));
+        check.Click += (_, _) => CheckForUpdates();
+        updatesMenu.Items.Add(check);
+        updatesMenu.Items.Add(new ToolStripSeparator());
+        foreach (var (candidates, name) in new[] { (false, T("Latest release")), (true, T("Release candidates")) })
+        {
+            var item = new ToolStripMenuItem(name) { Checked = Updater.Candidates == candidates };
+            item.Click += (_, _) =>
+            {
+                Updater.SetChannel(candidates);
+                CheckForUpdates();
+            };
+            updatesMenu.Items.Add(item);
+        }
+        updatesMenu.Items.Add(new ToolStripSeparator());
+        var page = new ToolStripMenuItem(T("Open releases page"));
+        page.Click += (_, _) => WithError(() =>
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updater.ReleasesPage) { UseShellExecute = true })?.Dispose());
+        updatesMenu.Items.Add(page);
+        updatesMenu.Show(updates, new Point(0, updates.Height));
+    }
+
+    /// <summary>Asks GitHub for the chosen channel's newest release and, once confirmed, installs it and restarts.</summary>
+    private async void CheckForUpdates()
+    {
+        if (updating)
+            return;
+        updating = true;
+        var token = closing.Token;
+        try
+        {
+            string? executable = Environment.ProcessPath;
+            if (Updater.Blocked(executable) is { } reason || Updater.Current is null)
+            {
+                Tell(T("This is a development build. Download a release to use updates."));
+                return;
+            }
+            var installed = Updater.Current.Value;
+            updates.Text = T("Checking…");
+            var release = await Updater.FindAsync(Updater.Candidates, token);
+            if (release is null)
+            {
+                Tell(T("No release is available for this choice yet."));
+                return;
+            }
+            int order = release.Version.CompareTo(installed);
+            // Only leaving the candidates goes back; an older candidate than the installed build is not offered.
+            if (order == 0 || order < 0 && (Updater.Candidates || installed.Candidate is null))
+            {
+                Tell(F("WinSniffer {0} is up to date.", installed));
+                return;
+            }
+            string text = order > 0
+                ? F("WinSniffer {0} is available. You have {1}.", release.Version, installed)
+                : F("The latest full release is WinSniffer {0}, which is older than your {1}. Go back to it?", release.Version, installed);
+            text += "\n\n" + T("WinSniffer will download it from GitHub and restart.");
+            if (release.Version.CompareTo(Updater.FirstUpdatable) < 0)
+                text += "\n\n" + T("That version cannot update itself. To get a newer one later, download it from GitHub.");
+            if (MessageBox.Show(this, text, T(order > 0 ? "Update WinSniffer?" : "Switch version?"), MessageBoxButtons.OKCancel,
+                order > 0 ? MessageBoxIcon.Question : MessageBoxIcon.Warning) != DialogResult.OK)
+                return;
+            var progress = new Progress<int>(percent =>
+            {
+                if (updating && !IsDisposed)
+                    updates.Text = F("Downloading {0}%", percent);
+            });
+            await Updater.InstallAsync(release, executable!, progress, token);
+            var start = new System.Diagnostics.ProcessStartInfo(executable!) { UseShellExecute = false };
+            if (tree?.Root.FullPath is { } scanned)
+                start.ArgumentList.Add(scanned);
+            System.Diagnostics.Process.Start(start)?.Dispose();
+            Close();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException
+            or KeyNotFoundException or InvalidOperationException)
+        {
+            Tell(T("Could not reach GitHub. Check your connection and try again."));
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
+        {
+            Tell(T("The update was not installed.") + "\n\n" + T(error.Message));
+        }
+        finally
+        {
+            updating = false;
+            if (!IsDisposed)
+                updates.Text = T("Updates ▾");
+        }
+
+        void Tell(string text)
+        {
+            if (!IsDisposed)
+                MessageBox.Show(this, text, "WinSniffer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
     private void OnThemeChanged()
     {
         if (IsDisposed)
@@ -265,7 +375,7 @@ internal sealed class MainWindow : Form
         BackColor = Chrome;
         ForeColor = TextColor;
         title.ForeColor = Accent;
-        foreach (var button in new[] { open, drive, refresh, stop, back, forward, up, language, appearance })
+        foreach (var button in new[] { open, drive, refresh, stop, back, forward, up, language, appearance, updates })
             StyleButton(button);
         foreach (Control field in new Control[] { filter, depth })
         {
@@ -274,7 +384,7 @@ internal sealed class MainWindow : Form
         }
         summary.ForeColor = TextColor;
         free.ForeColor = activity.ForeColor = Muted;
-        foreach (var menu in new[] { driveMenu, itemMenu, languageMenu, appearanceMenu })
+        foreach (var menu in new[] { driveMenu, itemMenu, languageMenu, appearanceMenu, updatesMenu })
             Theme.Apply(menu);
         if (IsHandleCreated)
             Theme.ApplyFrame(Handle);
@@ -1043,6 +1153,7 @@ internal sealed class MainWindow : Form
             itemMenu.Dispose();
             languageMenu.Dispose();
             appearanceMenu.Dispose();
+            updatesMenu.Dispose();
         }
         base.Dispose(disposing);
     }

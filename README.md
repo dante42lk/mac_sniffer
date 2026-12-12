@@ -6,6 +6,8 @@ Explore disk usage as a treemap. Scan a folder or drive, then zoom into the larg
 
 Download the portable ZIP for your Windows 11 PC from the [WinSniffer release](https://github.com/dante42lk/mac_sniffer/releases/latest). Choose x64 for Intel or AMD, or ARM64 for Windows on Arm. Extract the ZIP and run `WinSniffer.exe`. The executable bundles the .NET desktop runtime and is unsigned.
 
+From version 1.2.0-rc.2, the **Updates** menu checks GitHub when you ask, installs a newer version, and switches between the latest release and release candidates.
+
 - Pick **Open folder** or **Scan drive**. The overview and counters update during the scan. **Stop** keeps the results collected so far.
 - The status bar shows an estimated percentage based on folders discovered so far. Use the **Language** menu for English, Russian, or Windows language detection.
 - Double-click a folder to zoom. Use **Back**, **Forward**, **Up**, or the breadcrumb buttons to navigate. The name field highlights matching tiles, and **Depth** controls how many folder levels show at once.
@@ -25,6 +27,8 @@ The packaging script writes both Windows ZIPs and their SHA-256 checksums to `di
 
 ## macOS
 
+Download `MacSniffer-<version>.zip` from the [releases page](https://github.com/dante42lk/mac_sniffer/releases), extract it, and move MacSniffer to Applications. It needs macOS 14 or later. The app is not notarized, so macOS blocks the first launch until you choose **Open Anyway** in System Settings > Privacy & Security. **MacSniffer > Updates** checks GitHub when you ask, installs a newer version, and switches between the latest release and release candidates.
+
 The Swift app is under `Sources/MacSniffer`.
 
 - Pick **Choose Folder**, **Scan Disk**, or **Home**. The **Scan Disk** menu and **File > Scan Volume** list mounted volumes. Or run `MacSniffer <path>`, or drop a folder onto the window. **Stop** (Esc) keeps the results collected so far.
@@ -32,4 +36,4 @@ The Swift app is under `Sources/MacSniffer`.
 - Rest the pointer on a tile for its path, size, counts, and ages. Right-click for Finder, Quick Look (Space), copying the path, or moving to the Trash after confirmation.
 - After a scan, file changes under the scanned folders are followed live. **Rescan** (Cmd+R) returns to the folder you were viewing.
 
-Use `swift test` to run its tests and `./scripts/bundle.sh` on macOS to build the app bundle.
+Use `swift test` to run its tests and `./scripts/bundle.sh` on macOS to build the app bundle. To cut a release, update `macos/VERSION` and `macos/RELEASE_NOTES.md`, then push an annotated `mac-v<version>` tag.

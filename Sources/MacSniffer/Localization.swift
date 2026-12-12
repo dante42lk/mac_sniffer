@@ -60,6 +60,29 @@ enum Localization {
         "Appearance": "Оформление", "Use System Setting": "Как в системе", "Light": "Светлое", "Dark": "Тёмное",
         "Language": "Язык", "System Language": "Язык системы",
         "OK": "ОК", "Cancel": "Отменить", "Dismiss": "Скрыть",
+        // Updates.
+        "Updates": "Обновления", "Check for Updates\u{2026}": "Проверить обновления\u{2026}",
+        "Latest Release": "Последний выпуск", "Release Candidates": "Предварительные выпуски",
+        "Open Releases Page": "Открыть страницу выпусков",
+        "Checking\u{2026}": "Проверка\u{2026}", "Downloading\u{2026}": "Загрузка\u{2026}",
+        "Update and Restart": "Обновить и перезапустить",
+        "MacSniffer {0} is up to date.": "Установлена последняя версия MacSniffer: {0}.",
+        "No release is available for this choice yet.": "Подходящих выпусков пока нет.",
+        "MacSniffer {0} is available. You have {1}.": "Доступна версия MacSniffer {0}. У вас установлена {1}.",
+        "The latest full release is MacSniffer {0}, which is older than your {1}. Go back to it?":
+            "Последний полный выпуск \u{2014} MacSniffer {0}, он старше вашей версии {1}. Вернуться к нему?",
+        "MacSniffer will download it from GitHub and restart. If you gave it Full Disk Access, macOS will ask you to turn that on again.":
+            "MacSniffer загрузит её с GitHub и перезапустится. Полный доступ к диску, если вы его давали, придётся включить заново.",
+        "The update was not installed.": "Обновление не установлено.",
+        "Could not reach GitHub. Check your connection and try again.":
+            "Не удалось связаться с GitHub. Проверьте подключение и попробуйте снова.",
+        "The download does not match its published checksum.":
+            "Загруженный файл не совпадает с опубликованной контрольной суммой.",
+        "The update does not contain a valid MacSniffer app.": "В обновлении нет исправного приложения MacSniffer.",
+        "This is a development build. Download a release to use updates.":
+            "Это сборка для разработки. Чтобы получать обновления, загрузите выпуск.",
+        "MacSniffer can\u{2019}t replace itself here. Move it to the Applications folder, open it from there, and try again.":
+            "MacSniffer не может обновиться в этой папке. Переместите его в \u{00AB}Программы\u{00BB}, откройте оттуда и попробуйте снова.",
         // Full Disk Access.
         "Some folders can\u{2019}t be read without Full Disk Access.":
             "Некоторые папки нельзя прочитать без полного доступа к диску.",

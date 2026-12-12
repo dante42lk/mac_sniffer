@@ -2,6 +2,7 @@
 
 New in WinSniffer 1.2.0:
 
+- Updates menu. Check GitHub for a new version, install it, and switch between full releases and release candidates. Version 1.2.0-rc.1 and older have to be replaced by hand once.
 - Light appearance. The Appearance menu offers Use Windows setting, Light, and Dark, and switches without a restart.
 - Tiles follow the macOS version: matching glass frames, rims, spacing, and grain, with hatching on unreadable and skipped items.
 - Drop a folder on the window to scan it.

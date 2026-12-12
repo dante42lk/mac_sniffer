@@ -18,6 +18,26 @@ internal static class UiText
         ["Forward"] = "Вперёд", ["Up"] = "Вверх", ["Depth"] = "Глубина",
         ["Language ▾"] = "Язык ▾", ["System language"] = "Язык системы",
         ["Appearance ▾"] = "Оформление ▾", ["Use Windows setting"] = "Как в Windows", ["Light"] = "Светлое", ["Dark"] = "Тёмное",
+        ["Updates ▾"] = "Обновления ▾", ["Version {0}"] = "Версия {0}", ["unknown"] = "неизвестна",
+        ["Check for updates…"] = "Проверить обновления…", ["Open releases page"] = "Открыть страницу выпусков",
+        ["Latest release"] = "Последний выпуск", ["Release candidates"] = "Предварительные выпуски",
+        ["Checking…"] = "Проверка…", ["Downloading {0}%"] = "Загрузка {0}%",
+        ["WinSniffer {0} is up to date."] = "Установлена последняя версия WinSniffer: {0}.",
+        ["No release is available for this choice yet."] = "Подходящих выпусков пока нет.",
+        ["Update WinSniffer?"] = "Обновить WinSniffer?", ["Switch version?"] = "Сменить версию?",
+        ["WinSniffer {0} is available. You have {1}."] = "Доступна версия WinSniffer {0}. У вас установлена {1}.",
+        ["The latest full release is WinSniffer {0}, which is older than your {1}. Go back to it?"] =
+            "Последний полный выпуск — WinSniffer {0}, он старше вашей версии {1}. Вернуться к нему?",
+        ["WinSniffer will download it from GitHub and restart."] = "WinSniffer загрузит её с GitHub и перезапустится.",
+        ["That version cannot update itself. To get a newer one later, download it from GitHub."] =
+            "Эта версия не умеет обновляться сама. Более новую придётся загрузить с GitHub вручную.",
+        ["This is a development build. Download a release to use updates."] =
+            "Это сборка для разработки. Чтобы получать обновления, загрузите выпуск.",
+        ["Could not reach GitHub. Check your connection and try again."] =
+            "Не удалось связаться с GitHub. Проверьте подключение и попробуйте снова.",
+        ["The download does not match its published checksum."] = "Загруженный файл не совпадает с опубликованной контрольной суммой.",
+        ["The update does not contain WinSniffer.exe."] = "В обновлении нет файла WinSniffer.exe.",
+        ["The update was not installed."] = "Обновление не установлено.",
         ["Highlight by name"] = "Выделить по имени", ["Highlight tiles by name"] = "Выделить плитки по имени",
         ["Treemap depth"] = "Глубина карты", ["Disk usage treemap"] = "Карта использования диска",
         ["Use the arrow keys to select a tile, Enter to open it, and Shift+F10 for actions."] =
