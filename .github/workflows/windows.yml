@@ -49,5 +49,7 @@ jobs:
           $archives = @(Get-ChildItem dist/windows-release/WinSniffer-*.zip | ForEach-Object FullName)
           if ($archives.Count -ne 2) { throw "Expected x64 and ARM64 ZIPs." }
           $assets = $archives + (Resolve-Path dist/windows-release/SHA256SUMS.txt).Path
-          gh release create $tag @assets --verify-tag --title "WinSniffer $($tag.Substring(9))" --notes-file windows/RELEASE_NOTES.md
+          # A release candidate is a pre-release, so the last full release stays marked as latest.
+          $flags = @(if ($tag -match '-rc\.\d+$') { '--prerelease' })
+          gh release create $tag @assets @flags --verify-tag --title "WinSniffer $($tag.Substring(9))" --notes-file windows/RELEASE_NOTES.md
           exit $LASTEXITCODE

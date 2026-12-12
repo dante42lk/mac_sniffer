@@ -6,8 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = Join-Path $PSScriptRoot 'WinSniffer/WinSniffer.csproj'
 $version = ([xml](Get-Content -LiteralPath $project -Raw)).Project.PropertyGroup.Version
-if ($version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "Expected a three-part version in $project."
+if ($version -notmatch '^\d+\.\d+\.\d+(-rc\.\d+)?$') {
+    throw "Expected a three-part version, optionally ending in -rc.N, in $project."
 }
 if ($Tag -and $Tag -cne "windows-v$version") {
     throw "Tag $Tag does not match project version $version."
